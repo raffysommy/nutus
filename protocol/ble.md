@@ -35,7 +35,7 @@ flags    = 0x01 first fragment of a frame | 0x02 last fragment of a frame
 
 - A fragment carries at most `min(ATT_MTU − 3, 512) − 3` bytes of data: 17 at
   the minimum MTU, 509 at 517.
-- `seq` counts fragments in one direction of one connection, starting at 0
+- `seq` counts fragments in one direction of one link, starting at 0
   and wrapping at 2^16. It detects lost or reordered values (a full
   notification queue drops silently on some stacks).
 - Other flag bits are reserved and must be 0. A frame ends at the fragment
@@ -44,6 +44,14 @@ flags    = 0x01 first fragment of a frame | 0x02 last fragment of a frame
 - Any reassembly error (sequence gap, reserved flag, empty data, a first
   fragment inside a frame or a continuation outside one, too long) is fatal:
   the receiver disconnects and both sides start over with a new session.
+
+A link starts when the laptop enables notifications on `tx` (CCCD write
+0x0001). Enabling them again on the same connection starts a new link: the
+phone drops all reassembly, handshake and session state of the old one and
+both sides count `seq` from 0 again. Disabling them, or disconnecting, ends
+the link. (A Bluetooth stack may keep a connection up after the laptop's
+process exits; the next process's subscription then still gets a clean
+link.)
 
 ## Advertising
 

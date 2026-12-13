@@ -211,6 +211,7 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
     let name = name.unwrap_or_else(host_name);
     let offer = Offer::new(&identity, &name, ntfy)?;
     let text = offer.qr.to_text()?;
+    tracing::debug!(qr = text, "pairing code");
     let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M)?;
     let image = code
         .render::<qrcode::render::unicode::Dense1x2>()
@@ -223,6 +224,20 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
     println!("Waiting for the phone (2 minutes)...");
 
     let adapter = ble::adapter().await?;
+    #[cfg(target_os = "linux")]
+    let agent = nutus::transport::agent::register(std::sync::Arc::new(|passkey| {
+        use std::io::Write;
+        print!(
+            "Bluetooth pairing code {:03} {:03}: does the phone show the same? [y/N] ",
+            passkey / 1000,
+            passkey % 1000
+        );
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")
+    }))
+    .await
+    .map_err(|e| format!("cannot register the Bluetooth pairing agent: {e}"))?;
     let want = offer.adv_tag();
     let (peripheral, ()) = tokio::time::timeout(
         pairing::PAIRING_TIMEOUT,
@@ -249,6 +264,9 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
         .unwrap_or(false)
     })
     .await;
+    link.close().await;
+    #[cfg(target_os = "linux")]
+    agent.unregister().await;
     let paired = match paired {
         Ok(p) => p,
         Err(PairError::PhoneRejected) => return Err("the phone declined".into()),

@@ -29,6 +29,9 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
 [dev-dependencies]
 nutus-core = { workspace = true, features = ["test-vectors"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

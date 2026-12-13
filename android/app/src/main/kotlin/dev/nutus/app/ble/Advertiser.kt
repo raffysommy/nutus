@@ -7,6 +7,7 @@ import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.content.Context
+import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
 import dev.nutus.core.bleUuids
@@ -14,6 +15,13 @@ import dev.nutus.core.bleUuids
 /**
  * Connectable advertisement carrying only service data: the service UUID and
  * an 8-byte tag (`protocol/ble.md`, "Advertising"). No name, no UUID list.
+ *
+ * Outside pairing the advertisement is non-discoverable where Android allows
+ * it (API 34+), which leaves out the Flags field. After LE Secure Connections
+ * bonding the laptop also holds a BR/EDR key (cross-transport derivation),
+ * and BlueZ connects to a dual-mode device over BR/EDR when an advertisement
+ * with Flags lacking "BR/EDR not supported" was seen as recently as the LE
+ * one: GATT over LE then never comes up. Without Flags BlueZ picks LE.
  */
 @SuppressLint("MissingPermission") // Started only with BLUETOOTH_ADVERTISE granted.
 class Advertiser(context: Context) {
@@ -29,7 +37,7 @@ class Advertiser(context: Context) {
         }
     }
 
-    /** Advertises `tag`; `fast` while pairing (shorter interval). */
+    /** Advertises `tag`; `fast` while pairing (shorter interval, discoverable). */
     @Synchronized
     fun advertise(tag: ByteArray, fast: Boolean) {
         if (current?.contentEquals(tag) == true && this.fast == fast) return
@@ -42,6 +50,7 @@ class Advertiser(context: Context) {
             .setConnectable(true)
             .setTimeout(0)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .apply { if (Build.VERSION.SDK_INT >= 34) setDiscoverable(fast) }
             .build()
         val data = AdvertiseData.Builder()
             .setIncludeDeviceName(false)

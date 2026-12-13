@@ -104,10 +104,14 @@ impl BleLink {
     /// shows the numeric comparison).
     pub async fn open(adapter: &Adapter, peripheral: Peripheral) -> Result<Self, TransportError> {
         let id = peripheral.id();
-        peripheral
-            .connect_with_timeout(CONNECT_TIMEOUT)
-            .await
-            .map_err(io)?;
+        tracing::debug!(?id, "connecting");
+        if let Err(e) = peripheral.connect_with_timeout(CONNECT_TIMEOUT).await {
+            // Cancel the attempt: BlueZ otherwise keeps it pending and refuses
+            // the next one with "In Progress".
+            let _ = peripheral.disconnect().await;
+            return Err(io(e));
+        }
+        tracing::debug!("connected");
         let r = Self::setup(adapter, &peripheral, id).await;
         if r.is_err() {
             let _ = peripheral.disconnect().await;
@@ -145,6 +149,7 @@ impl BleLink {
         p.discover_services_with_timeout(CONNECT_TIMEOUT)
             .await
             .map_err(io)?;
+        tracing::debug!(services = p.services().len(), "services discovered");
         let chars = p.characteristics();
         let find = |u: &str| {
             let u = uuid(u);
@@ -158,7 +163,9 @@ impl BleLink {
         let tx_char = find(ble::TX_CHAR_UUID)?;
         let mut notes = p.notifications().await.map_err(io)?;
         let mut events = adapter.events().await.map_err(io)?;
+        tracing::debug!("subscribing (bonds on first use)");
         p.subscribe(&tx_char).await.map_err(io)?;
+        tracing::debug!("subscribed");
         let mtu = usize::from(p.mtu()).max(ble::MIN_ATT_MTU);
 
         let (tx, rx) = mpsc::channel(16);
@@ -197,6 +204,17 @@ impl BleLink {
             let _ = tx.send(Err(end)).await;
         });
         Ok((rx_char, rx, up, pump, mtu))
+    }
+}
+
+impl BleLink {
+    /// Disconnects and waits for it. Dropping a link also disconnects, but
+    /// in the background, which a process about to exit never runs; BlueZ
+    /// would then keep the connection up and the phone would keep the
+    /// finished link's state.
+    pub async fn close(self) {
+        self.pump.abort();
+        let _ = self.peripheral.disconnect().await;
     }
 }
 

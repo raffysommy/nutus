@@ -87,6 +87,7 @@ class NutusService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!::worker.isInitialized || worker.isShutdown) return START_NOT_STICKY
+        Log.i(TAG, "start command ${intent?.action}")
         when (intent?.action) {
             ACTION_ROTATE -> worker.execute { rotate() }
             ACTION_PAIR -> intent.getStringExtra(EXTRA_QR)?.let { text -> worker.execute { startPairing(text) } }
@@ -116,6 +117,8 @@ class NutusService : Service() {
 
     fun cancelPairing() = worker.execute { endPairing(null) }
 
+    fun pairWithCode(text: String) = worker.execute { startPairing(text) }
+
     fun forget(idHex: String) = worker.execute {
         keys.removeLaptop(idHex)
         Nutus.update { it.copy(laptops = keys.laptops) }
@@ -132,6 +135,7 @@ class NutusService : Service() {
             return
         }
         pairing?.connection?.close()
+        Log.i(TAG, "pairing with ${qr.laptopName}")
         pairing = Pairing(qr, SystemClock.elapsedRealtime() + PAIRING_WINDOW_MS)
         Nutus.update { it.copy(pairing = PairingUi.Waiting(qr.laptopName), error = null) }
         rotate()
@@ -190,8 +194,10 @@ class NutusService : Service() {
 
     private fun onEvent(c: GattServer.Connection, e: LinkEvent) {
         when (e) {
-            is LinkEvent.SessionStarted ->
+            is LinkEvent.SessionStarted -> {
+                Log.i(TAG, "session with ${e.laptop.name}")
                 Nutus.update { it.copy(connectedLaptop = e.laptop.name, sessionSince = System.currentTimeMillis()) }
+            }
             is LinkEvent.Pinged -> Nutus.update { it.copy(lastPing = System.currentTimeMillis()) }
             is LinkEvent.ConfirmPairing ->
                 Nutus.update { it.copy(pairing = PairingUi.Confirm(e.laptopName, e.fingerprint)) }

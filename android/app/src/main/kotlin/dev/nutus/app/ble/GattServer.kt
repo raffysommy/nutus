@@ -34,7 +34,11 @@ class GattServer(
     private val acceptUnbonded: () -> Boolean,
     private val newHandler: (Connection) -> Handler,
 ) {
-    /** Per-connection protocol logic. Exceptions drop the connection. */
+    /**
+     * Protocol logic for one link: from the laptop enabling notifications on
+     * `tx` until it disables them, subscribes again or disconnects (see
+     * protocol/ble.md). Exceptions drop the connection.
+     */
     interface Handler {
         /** The laptop subscribed to `tx`: frames can be sent. */
         fun onSubscribed()
@@ -53,12 +57,13 @@ class GattServer(
 
     /** One connected laptop. */
     inner class Connection(val device: BluetoothDevice) {
-        private val fragmenter = BleFragmenter(MIN_MTU)
-        private val reassembler = BleReassembler()
+        private var mtu = MIN_MTU
+        private var fragmenter = BleFragmenter(MIN_MTU)
+        private var reassembler = BleReassembler()
         private val queue = ArrayDeque<ByteArray>()
         private var inFlight = false
         internal var handler: Handler? = null
-        internal var subscribed = false
+        private var subscribed = false
 
         val address: String get() = device.address
 
@@ -70,7 +75,30 @@ class GattServer(
 
         fun close() = worker.execute { server?.cancelConnection(device) }
 
-        internal fun setMtu(mtu: Int) = fragmenter.setMtu(mtu.toUInt())
+        internal fun setMtu(value: Int) {
+            mtu = value.toUInt()
+            fragmenter.setMtu(mtu)
+        }
+
+        /** The laptop enabled notifications: a new link with fresh state. */
+        internal fun startLink() {
+            endLink()
+            fragmenter = BleFragmenter(mtu)
+            reassembler = BleReassembler()
+            subscribed = true
+            Log.i(TAG, "link started with $address (MTU $mtu)")
+            handler = newHandler(this).also { it.onSubscribed() }
+        }
+
+        /** Notifications disabled or disconnected: the link's state is dropped. */
+        internal fun endLink() {
+            subscribed = false
+            queue.clear()
+            handler?.let {
+                handler = null
+                it.onClosed()
+            }
+        }
 
         internal fun onWrite(value: ByteArray) {
             val frame = reassembler.push(value) ?: return
@@ -155,12 +183,10 @@ class GattServer(
                             server?.cancelConnection(device)
                             return@execute
                         }
-                        val c = Connection(device)
-                        c.handler = newHandler(c)
-                        connections[device.address] = c
+                        connections[device.address] = Connection(device)
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
-                        connections.remove(device.address)?.handler?.onClosed()
+                        connections.remove(device.address)?.endLink()
                     }
                 }
             }
@@ -220,13 +246,10 @@ class GattServer(
             val enable = value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
             worker.execute {
                 val c = connections[device.address] ?: return@execute
-                c.subscribed = enable
-                if (enable) {
-                    try {
-                        c.handler?.onSubscribed()
-                    } catch (e: Exception) {
-                        c.fail(e.message ?: e.toString())
-                    }
+                try {
+                    if (enable) c.startLink() else c.endLink()
+                } catch (e: Exception) {
+                    c.fail(e.message ?: e.toString())
                 }
             }
         }
