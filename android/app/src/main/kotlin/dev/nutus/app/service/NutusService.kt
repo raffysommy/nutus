@@ -20,16 +20,32 @@ import android.provider.Settings
 import android.util.Log
 import dev.nutus.app.MainActivity
 import dev.nutus.app.R
+import dev.nutus.app.approve.Approvals
+import dev.nutus.app.approve.UnlockTracker
+import dev.nutus.app.audit.AuditLog
 import dev.nutus.app.ble.Advertiser
 import dev.nutus.app.ble.GattServer
 import dev.nutus.app.keys.PhoneKeys
+import dev.nutus.app.keys.TotpStore
 import dev.nutus.app.keys.Vault
 import dev.nutus.core.bleAdvTag
 import dev.nutus.core.blePairingAdvTag
 import dev.nutus.core.link.LinkEvent
 import dev.nutus.core.link.PhoneLink
+import dev.nutus.core.link.RequestHandler
 import dev.nutus.core.parsePairingQrText
+import dev.nutus.core.proto.Alg
+import dev.nutus.core.proto.Failure
+import dev.nutus.core.proto.FailureStatus
+import dev.nutus.core.proto.ImportResult
+import dev.nutus.core.proto.Message
 import dev.nutus.core.proto.PairingQr
+import dev.nutus.core.proto.SignResponse
+import dev.nutus.core.proto.Via
+import dev.nutus.core.totp.TotpResponder
+import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -44,6 +60,11 @@ class NutusService : Service() {
     private lateinit var keys: PhoneKeys
     private lateinit var gatt: GattServer
     private lateinit var adv: Advertiser
+    private lateinit var totp: TotpStore
+    private lateinit var responder: TotpResponder
+    private lateinit var audit: AuditLog
+    private lateinit var settings: NutusSettings
+    private var unlockReceiver: BroadcastReceiver? = null
     private val phoneName: String by lazy {
         Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
     }
@@ -63,7 +84,9 @@ class NutusService : Service() {
         startInForeground()
         worker = Executors.newSingleThreadExecutor { Thread(it, "nutus-link") }
         try {
-            keys = PhoneKeys(Vault(this))
+            val vault = Vault(this)
+            keys = PhoneKeys(vault)
+            totp = TotpStore(vault)
         } catch (e: Exception) {
             Log.e(TAG, "cannot load keys", e)
             Nutus.update { it.copy(error = "Cannot load this phone's keys: ${e.message}") }
@@ -71,6 +94,23 @@ class NutusService : Service() {
             return
         }
         adv = Advertiser(this)
+        settings = NutusSettings(this)
+        audit = AuditLog(this)
+        unlockReceiver = UnlockTracker.register(this)
+        responder = TotpResponder(
+            accounts = { totp.all },
+            hmac = totp::hmac,
+            now = ::networkTime,
+            sinceUnlock = { UnlockTracker.sinceUnlock(this) },
+            unlockWindow = { settings.unlockWindowSecs },
+            paused = { settings.paused },
+            approver = Approvals(this),
+            record = { e ->
+                audit.totp(e)
+                saveUsage()
+            },
+        )
+        loadUsage()
         gatt = GattServer(this, worker, { pairing != null }, ::handlerFor)
         if (!hasBluetoothPermissions()) {
             Nutus.update { it.copy(error = "Bluetooth permissions are missing") }
@@ -80,7 +120,14 @@ class NutusService : Service() {
         gatt.open()
         Nutus.service = this
         Nutus.update {
-            it.copy(running = true, error = null, laptops = keys.laptops, keystoreBacked = keys.keystoreBacked)
+            it.copy(
+                running = true,
+                error = null,
+                laptops = keys.laptops,
+                keystoreBacked = keys.keystoreBacked,
+                totpAccounts = totp.all,
+                paused = settings.paused,
+            )
         }
         worker.execute { rotate() }
     }
@@ -98,6 +145,7 @@ class NutusService : Service() {
     override fun onDestroy() {
         Nutus.service = null
         Nutus.update { it.copy(running = false, connectedLaptop = null, pairing = null) }
+        unlockReceiver?.let { runCatching { unregisterReceiver(it) } }
         if (::adv.isInitialized) adv.stop()
         if (::gatt.isInitialized) gatt.close()
         if (::worker.isInitialized) worker.shutdown()
@@ -123,6 +171,80 @@ class NutusService : Service() {
         keys.removeLaptop(idHex)
         Nutus.update { it.copy(laptops = keys.laptops) }
         rotate()
+    }
+
+    /** Enrols a TOTP account; `secret` is wiped afterwards. */
+    fun addTotp(
+        label: String,
+        issuer: String,
+        alg: Alg,
+        digits: Int,
+        period: Int,
+        origins: List<String>,
+        secret: ByteArray,
+    ) = worker.execute {
+        try {
+            totp.add(label, issuer, alg, digits, period, origins, secret)
+            Nutus.update { it.copy(totpAccounts = totp.all, error = null, notice = "Added $label") }
+        } catch (e: Exception) {
+            Log.w(TAG, "TOTP import failed", e)
+            Nutus.update { it.copy(error = "Could not store the account: ${e.message}") }
+        } finally {
+            secret.fill(0)
+        }
+    }
+
+    fun removeTotp(idHex: String) = worker.execute {
+        totp.remove(idHex)
+        Nutus.update { it.copy(totpAccounts = totp.all) }
+    }
+
+    fun setPaused(paused: Boolean) {
+        settings.paused = paused
+        Nutus.update { it.copy(paused = paused) }
+    }
+
+    // --- Requests from laptops ----------------------------------------------
+
+    private val requests = RequestHandler { laptop, msg, reply ->
+        when (msg) {
+            is Message.ListKeys -> reply(Message.Keys(responder.keys(msg.v1.purpose)))
+            is Message.TotpRequest -> responder.request(laptop, msg.v1, Via.BLE) { reply(Message.TotpResponse(it)) }
+            is Message.SignRequest -> reply(Message.SignResponse(SignResponse.Failure(notYet())))
+            is Message.ImportKey -> reply(Message.ImportResult(ImportResult.Failure(notYet())))
+            else -> {}
+        }
+    }
+
+    private fun notYet() = Failure(FailureStatus.Error, "not supported by this version of the app")
+
+    /** Network time where the platform has it (API 33+), else the system clock. */
+    private fun networkTime(): Long {
+        if (Build.VERSION.SDK_INT >= 33) {
+            runCatching { return SystemClock.currentNetworkTimeClock().millis() / 1000 }
+        }
+        return System.currentTimeMillis() / 1000
+    }
+
+    /** Rate-limit history survives restarts (timestamps only, not secret). */
+    private fun usageFile() = File(noBackupFilesDir, "totp-usage.json")
+
+    private fun loadUsage() {
+        runCatching {
+            val o = JSONObject(usageFile().readText())
+            responder.restore(
+                o.keys().asSequence().associateWith { k ->
+                    val a = o.getJSONArray(k)
+                    (0 until a.length()).map(a::getLong)
+                },
+            )
+        }
+    }
+
+    private fun saveUsage() {
+        val o = JSONObject()
+        responder.history().forEach { (k, v) -> o.put(k, JSONArray(v)) }
+        runCatching { usageFile().writeText(o.toString()) }
     }
 
     // --- Worker thread ----------------------------------------------------
@@ -162,6 +284,7 @@ class NutusService : Service() {
             laptops = { keys.laptops },
             send = c::send,
             events = { onEvent(c, it) },
+            requests = requests,
         )
         return object : GattServer.Handler {
             override fun onSubscribed() {
@@ -177,6 +300,7 @@ class NutusService : Service() {
             override fun onFrame(frame: ByteArray) = link.onFrame(frame)
 
             override fun onClosed() {
+                link.close()
                 val p = pairing
                 if (p != null && p.connection === c) {
                     endPairing("The laptop disconnected during pairing")

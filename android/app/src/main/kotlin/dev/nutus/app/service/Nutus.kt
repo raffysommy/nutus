@@ -2,6 +2,7 @@
 package dev.nutus.app.service
 
 import dev.nutus.core.link.PairedLaptop
+import dev.nutus.core.totp.TotpAccount
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -26,6 +27,9 @@ data class UiState(
     val pairing: PairingUi? = null,
     val error: String? = null,
     val notice: String? = null,
+    val totpAccounts: List<TotpAccount> = emptyList(),
+    /** Kill switch: automatic approvals paused. */
+    val paused: Boolean = false,
 )
 
 /** Process-wide link state, shared by the service and the UI. */

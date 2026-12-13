@@ -48,6 +48,15 @@ sealed interface LinkEvent {
     data object Pinged : LinkEvent
 }
 
+/**
+ * Answers requests the link does not handle itself (ListKeys, TotpRequest,
+ * later SignRequest). It may answer later, from any thread, after asking the
+ * user; a reply after the link closed is dropped.
+ */
+fun interface RequestHandler {
+    fun onRequest(laptop: PairedLaptop, msg: Message, reply: (Message) -> Unit)
+}
+
 /** A protocol error: the caller drops the connection. */
 class LinkException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -64,8 +73,10 @@ class PhoneLink(
     private val laptops: () -> List<PairedLaptop>,
     private val send: (ByteArray) -> Unit,
     private val events: (LinkEvent) -> Unit,
+    private val requests: RequestHandler = RequestHandler { _, _, _ -> },
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
 ) {
+    private var closed = false
     private var session: Session? = null
     private var laptop: PairedLaptop? = null
 
@@ -77,6 +88,13 @@ class PhoneLink(
     /** The laptop of the current session, if any. */
     @get:Synchronized
     val current: PairedLaptop? get() = laptop
+
+    /** The link is gone: late replies are dropped. */
+    @Synchronized
+    fun close() {
+        closed = true
+        session = null
+    }
 
     /** Starts pairing with the laptop that showed `qr`: sends pair-1. */
     @Synchronized
@@ -155,9 +173,22 @@ class PhoneLink(
                 settle()
                 return
             }
+            is Message.ListKeys, is Message.TotpRequest, is Message.SignRequest, is Message.ImportKey -> {
+                val l = laptop ?: throw LinkException("request outside a session")
+                if (paired != null) throw LinkException("request during pairing")
+                requests.onRequest(l, m) { r -> respond(env.id, r) }
+                return
+            }
             else -> return // Not for this phone version; ignored.
         }
         send(s.encrypt(encodeEnvelope(Envelope(PROTOCOL_VERSION, env.id, now().toULong(), reply))))
+    }
+
+    @Synchronized
+    private fun respond(id: ByteArray, msg: Message) {
+        if (closed) return
+        val s = session ?: return
+        send(s.encrypt(encodeEnvelope(Envelope(PROTOCOL_VERSION, id, now().toULong(), msg))))
     }
 
     /** Ends pairing once the outcome is known. */
