@@ -20,6 +20,7 @@ ciborium.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 hkdf.workspace = true
+hmac.workspace = true
 libcrux-ml-kem.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, optional = true }

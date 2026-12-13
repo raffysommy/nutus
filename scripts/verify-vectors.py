@@ -11,7 +11,8 @@ them with unrelated libraries:
     protocol/nutus.cddl; set CDDL to its path if it is not on PATH
   - ML-KEM-768: kyber-py (pure-Python FIPS 203)
   - Noise: noiseprotocol (pure-Python Noise, BLAKE2s/ChaChaPoly/25519)
-  - HKDF-SHA256: the standard library
+  - HKDF-SHA256, HMAC-SHA256, base45 and BLE fragmentation: the standard
+    library and code written here from the specs (RFC 9285, protocol/ble.md)
 
 Usage: python3 scripts/verify-vectors.py [protocol-dir]
 Requirements: scripts/requirements-vectors.txt
@@ -92,7 +93,7 @@ def ok_types(v):
 # for their own type: cddl-rs 0.10.7 panics when it tries a byte string
 # against the text literals of other alternatives of `envelope`.
 TYPE_RULE = {
-    1: "hello-msg", 2: "hello-ack-msg", 3: "ping-msg", 4: "pong-msg",
+    1: "hello-msg", 2: "hello-ack-msg", 3: "ping-msg", 4: "pong-msg", 5: "pair-confirm-msg",
     16: "list-keys-msg", 17: "keys-msg", 18: "sign-request-msg", 19: "sign-response-msg",
     32: "totp-request-msg", 33: "totp-response-msg", 48: "import-key-msg",
     49: "import-result-msg",
@@ -225,6 +226,8 @@ def verify_pair(v):
     check(qr[1] == h(laptop["static_public"]), f"{name}: QR laptop key")
     check(qr[2] == hashlib.sha256(laptop_ek).digest(), f"{name}: QR ML-KEM hash")
     check(qr[3] == h(v["pairing_secret"]), f"{name}: QR secret")
+    check(v["qr_text"] == "NUTUS1:" + base45(h(v["qr"])), f"{name}: QR text")
+    check(len(cbor2.loads(h(msgs[1]["payload"]))[3]) == 32, f"{name}: pairing key")
     prologue = h(v["prologue"])
     check(prologue == b"nutus/1/pair", f"{name}: prologue")
 
@@ -289,6 +292,73 @@ def verify_oneway(v):
     check(r.read_message(frame[1089:]) == h(m["payload"]), f"{name}: Noise read")
 
 
+B45 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+
+
+def base45(data):
+    out = []
+    for i in range(0, len(data), 2):
+        if i + 1 < len(data):
+            n = data[i] * 256 + data[i + 1]
+            out += [n % 45, n // 45 % 45, n // 2025]
+        else:
+            out += [data[i] % 45, data[i] // 45]
+    return "".join(B45[d] for d in out)
+
+
+def fragments(frame, mtu, seq):
+    size = min(mtu - 3, 512) - 3
+    chunks = [frame[i:i + size] for i in range(0, len(frame), size)]
+    out = []
+    for i, c in enumerate(chunks):
+        flags = (1 if i == 0 else 0) | (2 if i == len(chunks) - 1 else 0)
+        out.append(bytes([flags]) + ((seq + i) % 65536).to_bytes(2, "big") + c)
+    return out
+
+
+def reassemble(frags):
+    """Feeds fragments to a fresh reassembler; returns (frame, error)."""
+    seq, buf = 0, None
+    for f in frags:
+        if len(f) < 4:
+            return None, "bad-fragment"
+        flags, s, data = f[0], int.from_bytes(f[1:3], "big"), f[3:]
+        if flags & ~3:
+            return None, "bad-fragment"
+        if s != seq:
+            return None, "sequence"
+        seq = (seq + 1) % 65536
+        if flags & 1:
+            if buf is not None:
+                return None, "bad-fragment"
+            buf = b""
+        elif buf is None:
+            return None, "bad-fragment"
+        buf += data
+        if flags & 2:
+            frame, buf = buf, None
+    return frame, None
+
+
+def verify_ble(protocol):
+    data = json.loads((protocol / "vectors" / "ble.json").read_text())
+    for v in data["fragmentation"]:
+        frags = fragments(h(v["frame"]), v["att_mtu"], v["seq_start"])
+        check([f.hex() for f in frags] == v["fragments"], f"ble: {v['name']}")
+        check(all(len(f) <= v["att_mtu"] - 3 for f in frags), f"ble: {v['name']}: ATT size")
+    for v in data["reassembly_errors"]:
+        _, err = reassemble([h(f) for f in v["fragments"]])
+        check(err == v["error"], f"ble: {v['name']}: got {err}")
+    for v in data["adv_tags"]:
+        check(v["period"] == v["unix_time"] // 900, f"ble: period of {v['unix_time']}")
+        tag = hmac.new(h(v["adv_key"]), b"nutus/1/adv" + v["period"].to_bytes(8, "big"),
+                       hashlib.sha256).digest()[:8]
+        check(tag.hex() == v["tag"], f"ble: adv tag at {v['unix_time']}")
+    for v in data["pairing_adv_tags"]:
+        tag = hashlib.sha256(b"nutus/1/pair-adv" + h(v["pairing_secret"])).digest()[:8]
+        check(tag.hex() == v["tag"], "ble: pairing adv tag")
+
+
 def main():
     protocol = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.parent / "protocol"
     verify_cbor(protocol)
@@ -296,6 +366,7 @@ def main():
                   ("handshake-oneway.json", verify_oneway)]:
         for v in json.loads((protocol / "vectors" / f).read_text())["vectors"]:
             fn(v)
+    verify_ble(protocol)
     print(f"{CHECKED} checks, {len(FAILURES)} failures")
     return 1 if FAILURES else 0
 

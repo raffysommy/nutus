@@ -29,6 +29,11 @@ fn handshake_session() {
 }
 
 #[test]
+fn ble() {
+    assert!(run("ble.json") >= 15);
+}
+
+#[test]
 fn handshake_oneway() {
     assert_eq!(run("handshake-oneway.json"), 2);
 }

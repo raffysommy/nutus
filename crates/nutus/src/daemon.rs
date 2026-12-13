@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The daemon's main loop: find a paired phone, run a session on the link,
+//! and start over when the link fails, backing off from 1 s to 30 s.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use nutus_core::hybrid::StaticIdentity;
+use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
+use zeroize::Zeroizing;
+
+use crate::link::{self, Command, LinkStatus, Timing};
+use crate::store::Pairing;
+use crate::transport::{Transport, TransportError};
+
+/// A phone the daemon may connect to.
+#[derive(Clone)]
+pub struct Target {
+    pub pairing: Pairing,
+    /// The phone's advertising key, to recognise its advertisements.
+    pub adv_key: Zeroizing<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Target")
+            .field("phone", &self.pairing.phone_name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Makes links to phones.
+#[async_trait]
+pub trait Connector: Send + Sync {
+    /// Waits until one of `targets` is reachable and connects to it;
+    /// returns its index and the link.
+    async fn connect(
+        &self,
+        targets: &[Target],
+    ) -> Result<(usize, Box<dyn Transport>), TransportError>;
+}
+
+/// Reconnection backoff.
+#[derive(Clone, Debug)]
+pub struct Backoff {
+    pub min: Duration,
+    pub max: Duration,
+    /// A session that lasted this long resets the backoff.
+    pub healthy_after: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self {
+            min: Duration::from_secs(1),
+            max: Duration::from_secs(30),
+            healthy_after: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Runs until `commands` closes. `targets` is called before each attempt,
+/// so pairings made or removed meanwhile take effect.
+#[allow(clippy::too_many_arguments)]
+pub async fn run<F>(
+    identity: &StaticIdentity,
+    laptop_name: &str,
+    mut targets: F,
+    connector: &dyn Connector,
+    commands: &mut mpsc::Receiver<Command>,
+    status: &watch::Sender<LinkStatus>,
+    timing: &Timing,
+    backoff: &Backoff,
+) where
+    F: FnMut() -> Vec<Target>,
+{
+    let mut delay = backoff.min;
+    loop {
+        let list = targets();
+        if list.is_empty() {
+            tracing::info!("no paired phone; run `nutus pair`");
+        }
+        // Wait for a phone, answering requests meanwhile.
+        let attempt = async {
+            if list.is_empty() {
+                std::future::pending::<()>().await;
+            }
+            connector.connect(&list).await
+        };
+        tokio::pin!(attempt);
+        let connected = loop {
+            tokio::select! {
+                r = &mut attempt => break Some(r),
+                cmd = commands.recv() => match cmd {
+                    Some(Command::Ping { reply }) => {
+                        let _ = reply.send(Err("no phone connected".into()));
+                    }
+                    None => return,
+                },
+                // Re-read the pairings now and then while nothing is paired.
+                () = tokio::time::sleep(Duration::from_secs(5)), if list.is_empty() => break None,
+            }
+        };
+        let Some(connected) = connected else {
+            continue;
+        };
+        match connected {
+            Ok((i, link)) => {
+                let Some(t) = list.get(i) else { continue };
+                let since = Instant::now();
+                let peer = match t.pairing.peer() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::error!("{e}");
+                        continue;
+                    }
+                };
+                let r = link::run(
+                    identity,
+                    &peer,
+                    &t.pairing.phone_name,
+                    laptop_name,
+                    link.as_ref(),
+                    commands,
+                    status,
+                    timing,
+                )
+                .await;
+                status.send_modify(|s| s.connected = false);
+                match r {
+                    Ok(()) => return,
+                    Err(e) => tracing::info!(phone = t.pairing.phone_name, "link ended: {e}"),
+                }
+                if since.elapsed() >= backoff.healthy_after {
+                    delay = backoff.min;
+                }
+            }
+            Err(e) => tracing::debug!("connect failed: {e}"),
+        }
+        if !idle(commands, delay).await {
+            return;
+        }
+        delay = (delay * 2).min(backoff.max);
+    }
+}
+
+/// Waits `dur`, refusing requests meanwhile; false when `commands` closed.
+async fn idle(commands: &mut mpsc::Receiver<Command>, dur: Duration) -> bool {
+    let end = tokio::time::sleep(dur);
+    tokio::pin!(end);
+    loop {
+        tokio::select! {
+            () = &mut end => return true,
+            cmd = commands.recv() => match cmd {
+                Some(Command::Ping { reply }) => {
+                    let _ = reply.send(Err("no phone connected".into()));
+                }
+                None => return false,
+            },
+        }
+    }
+}

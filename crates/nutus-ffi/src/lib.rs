@@ -28,6 +28,21 @@ pub enum NutusError {
     State(String),
     #[error("vector: {0}")]
     Vector(String),
+    #[error("BLE link: {0}")]
+    Link(String),
+}
+
+/// Raised by Kotlin's `KeystoreDh`.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum KeystoreError {
+    #[error("keystore: {reason}")]
+    Failed { reason: String },
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for KeystoreError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed { reason: e.reason }
+    }
 }
 
 impl From<msg::CodecError> for NutusError {
@@ -45,6 +60,49 @@ impl From<hybrid::HybridError> for NutusError {
 fn array<const N: usize>(what: &str, v: &[u8]) -> Result<[u8; N], NutusError> {
     v.try_into()
         .map_err(|_| NutusError::InvalidArgument(format!("{what} must be {N} bytes")))
+}
+
+/// X25519 with a key held outside Rust (the Android Keystore).
+#[uniffi::export(with_foreign)]
+pub trait KeystoreDh: Send + Sync {
+    /// The 32-byte X25519 public key.
+    fn public_key(&self) -> Vec<u8>;
+    /// X25519(private, `peer`): the 32-byte shared secret.
+    fn dh(&self, peer: Vec<u8>) -> Result<Vec<u8>, KeystoreError>;
+}
+
+struct KeystoreAdapter {
+    inner: Arc<dyn KeystoreDh>,
+    public: [u8; hybrid::X25519_LEN],
+}
+
+impl hybrid::StaticDh for KeystoreAdapter {
+    fn public_key(&self) -> [u8; hybrid::X25519_LEN] {
+        self.public
+    }
+    fn dh(&self, peer: &[u8; hybrid::X25519_LEN]) -> Result<[u8; hybrid::X25519_LEN], String> {
+        let out = zeroize::Zeroizing::new(self.inner.dh(peer.to_vec()).map_err(|e| e.to_string())?);
+        let shared: [u8; hybrid::X25519_LEN] = out
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Keystore returned a shared secret of the wrong length".to_owned())?;
+        if shared.iter().all(|&b| b == 0) {
+            return Err("low-order X25519 key".into());
+        }
+        Ok(shared)
+    }
+}
+
+/// A fresh 64-byte ML-KEM-768 seed, to be stored wrapped by the Keystore.
+#[uniffi::export]
+pub fn generate_kem_seed() -> Result<Vec<u8>, NutusError> {
+    Ok(hybrid::KemKeyPair::generate()?.seed().to_vec())
+}
+
+/// Parses a scanned pairing QR code's text (`NUTUS1:` ‖ base45).
+#[uniffi::export]
+pub fn parse_pairing_qr_text(text: String) -> Result<PairingQr, NutusError> {
+    Ok(PairingQr::from_text(&text)?)
 }
 
 /// Version of the Rust core.
@@ -110,6 +168,25 @@ impl Identity {
         Ok(Arc::new(Self(StaticIdentity::from_secrets(&sk, &seed)?)))
     }
 
+    /// An identity whose X25519 key lives in the Android Keystore: Noise
+    /// calls `keystore` for every DH with the static key.
+    #[uniffi::constructor]
+    pub fn with_keystore(
+        keystore: Arc<dyn KeystoreDh>,
+        kem_seed: Vec<u8>,
+    ) -> Result<Arc<Self>, NutusError> {
+        let seed = array("kem_seed", &kem_seed)?;
+        let public: [u8; hybrid::X25519_LEN] = array("public key", &keystore.public_key())?;
+        let id = StaticIdentity::with_external_dh(
+            Arc::new(KeystoreAdapter {
+                inner: keystore,
+                public,
+            }),
+            &seed,
+        )?;
+        Ok(Arc::new(Self(id)))
+    }
+
     #[uniffi::constructor]
     pub fn generate() -> Result<Arc<Self>, NutusError> {
         Ok(Arc::new(Self(StaticIdentity::generate()?)))
@@ -121,8 +198,9 @@ impl Identity {
     pub fn kem_public(&self) -> Vec<u8> {
         self.0.kem().public_key().to_vec()
     }
-    pub fn x25519_private(&self) -> Vec<u8> {
-        self.0.x25519_private().to_vec()
+    /// The X25519 private key; absent for a Keystore-backed identity.
+    pub fn x25519_private(&self) -> Option<Vec<u8>> {
+        self.0.x25519_private().map(|k| k.to_vec())
     }
     pub fn kem_seed(&self) -> Vec<u8> {
         self.0.kem().seed().to_vec()
@@ -173,6 +251,7 @@ pub struct PairingResult {
     pub laptop: Peer,
     pub laptop_name: String,
     pub pairing_id: Vec<u8>,
+    pub pairing_key: Vec<u8>,
     pub session: Arc<Session>,
 }
 
@@ -209,7 +288,8 @@ impl PairingInitiator {
         Ok(PairingResult {
             laptop: Peer::from_core(&done.peer),
             laptop_name: done.payload.laptop_name,
-            pairing_id: done.payload.pairing_id,
+            pairing_id: done.payload.pairing_id.clone(),
+            pairing_key: done.payload.pairing_key.clone(),
             session: Session::wrap(done.session),
         })
     }
@@ -349,4 +429,100 @@ mod test_vectors {
     pub fn envelope_to_json(envelope: Envelope) -> Result<String, NutusError> {
         serde_json::to_string(&envelope).map_err(|e| NutusError::Vector(e.to_string()))
     }
+}
+
+// ---------------------------------------------------------------------------
+// BLE link layer (protocol/ble.md)
+
+impl From<nutus_core::ble::BleError> for NutusError {
+    fn from(e: nutus_core::ble::BleError) -> Self {
+        Self::Link(e.to_string())
+    }
+}
+
+/// GATT UUIDs.
+#[derive(uniffi::Record)]
+pub struct BleUuids {
+    pub service: String,
+    pub rx: String,
+    pub tx: String,
+}
+
+#[uniffi::export]
+pub fn ble_uuids() -> BleUuids {
+    BleUuids {
+        service: nutus_core::ble::SERVICE_UUID.into(),
+        rx: nutus_core::ble::RX_CHAR_UUID.into(),
+        tx: nutus_core::ble::TX_CHAR_UUID.into(),
+    }
+}
+
+/// Advertising tag for `unix_time`'s period.
+#[uniffi::export]
+pub fn ble_adv_tag(adv_key: Vec<u8>, unix_time: u64) -> Result<Vec<u8>, NutusError> {
+    let period = nutus_core::ble::adv_period(unix_time);
+    Ok(nutus_core::ble::adv_tag(&adv_key, period)?.to_vec())
+}
+
+/// Advertising tag while pairing with the QR code holding `pairing_secret`.
+#[uniffi::export]
+pub fn ble_pairing_adv_tag(pairing_secret: Vec<u8>) -> Vec<u8> {
+    nutus_core::ble::pairing_adv_tag(&pairing_secret).to_vec()
+}
+
+/// Splits outgoing frames into ATT values for one connection.
+#[derive(Debug, uniffi::Object)]
+pub struct BleFragmenter(Mutex<nutus_core::ble::Fragmenter>);
+
+#[uniffi::export]
+impl BleFragmenter {
+    #[uniffi::constructor]
+    pub fn new(att_mtu: u32) -> Result<Arc<Self>, NutusError> {
+        Ok(Arc::new(Self(Mutex::new(
+            nutus_core::ble::Fragmenter::new(att_mtu as usize)?,
+        ))))
+    }
+
+    pub fn set_mtu(&self, att_mtu: u32) -> Result<(), NutusError> {
+        Ok(lock(&self.0)?.set_mtu(att_mtu as usize)?)
+    }
+
+    pub fn fragment(&self, frame: Vec<u8>) -> Result<Vec<Vec<u8>>, NutusError> {
+        Ok(lock(&self.0)?.fragment(&frame)?)
+    }
+
+    /// Test vectors only.
+    pub fn set_next_seq(&self, seq: u16) -> Result<(), NutusError> {
+        lock(&self.0)?.set_next_seq(seq);
+        Ok(())
+    }
+}
+
+/// Reassembles incoming ATT values into frames for one connection. An error
+/// is fatal for the connection.
+#[derive(Debug, uniffi::Object)]
+pub struct BleReassembler(Mutex<nutus_core::ble::Reassembler>);
+
+#[uniffi::export]
+impl BleReassembler {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(nutus_core::ble::Reassembler::new())))
+    }
+
+    /// Adds one ATT value; returns the frame when it is complete.
+    pub fn push(&self, fragment: Vec<u8>) -> Result<Option<Vec<u8>>, NutusError> {
+        Ok(lock(&self.0)?.push(&fragment)?)
+    }
+
+    /// Test vectors only.
+    pub fn set_next_seq(&self, seq: u16) -> Result<(), NutusError> {
+        lock(&self.0)?.set_next_seq(seq);
+        Ok(())
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, NutusError> {
+    m.lock()
+        .map_err(|_| NutusError::State("lock poisoned".into()))
 }

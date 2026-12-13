@@ -11,9 +11,9 @@ use ciborium::value::Value;
 
 use super::types::{
     Alg, ContextField, Envelope, Failure, FailureStatus, Hello, HelloAck, ID_LEN, ImportKey,
-    ImportResult, KeyInfo, KeyOrigin, Keys, ListKeys, Message, PROTOCOL_VERSION, PayloadKind,
-    Protection, Purpose, SessionBind, SignPayload, SignRequest, SignResponse, Storage, TotpRequest,
-    TotpResponse,
+    ImportResult, KeyInfo, KeyOrigin, Keys, LINK_KEY_LEN, ListKeys, Message, PROTOCOL_VERSION,
+    PairConfirm, PayloadKind, Protection, Purpose, SessionBind, SignPayload, SignRequest,
+    SignResponse, Storage, TotpRequest, TotpResponse,
 };
 
 /// Largest encoded message: one Noise message (65535 bytes) minus its tag.
@@ -412,6 +412,15 @@ fn encode_body(msg: &Message) -> Result<Value> {
             m.finish()
         }
         Message::Ping | Message::Pong => empty_map(),
+        Message::PairConfirm(c) => {
+            let mut m = MapWriter::new();
+            m.put(0, Value::Bool(c.accepted));
+            if let Some(k) = &c.adv_key {
+                check_len("pair-confirm.1", k, LINK_KEY_LEN)?;
+                m.bytes(1, k);
+            }
+            m.finish()
+        }
         Message::ListKeys(l) => {
             let mut m = MapWriter::new();
             if let Some(p) = &l.purpose {
@@ -496,6 +505,17 @@ fn decode_body(type_id: u64, id: &[u8], body: &Value) -> Result<Message> {
             } else {
                 Message::Pong
             }
+        }
+        5 => {
+            let r = MapReader::new("pair-confirm", body)?;
+            let adv_key = r.opt_bytes(1)?;
+            if let Some(k) = &adv_key {
+                check_len("pair-confirm.1", k, LINK_KEY_LEN)?;
+            }
+            Message::PairConfirm(PairConfirm {
+                accepted: r.bool(0)?,
+                adv_key,
+            })
         }
         16 => {
             let r = MapReader::new("list-keys", body)?;
