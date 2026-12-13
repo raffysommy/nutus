@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `nutus`: one binary, dispatched by argv[0] to the daemon/CLI, the
 //! `gpg.program` shim (`nutus-gpg`) and the native messaging host
-//! (`nutus-native-host`). Phase 0 has only the dispatch.
+//! (`nutus-native-host`). The shim and the host arrive in later phases.
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+use nutus::api::{self, Request};
+use nutus::daemon::{self, Backoff, Target};
+use nutus::link::{LinkStatus, Timing};
+use nutus::pairing::{self, Offer, PairError};
+use nutus::store::{Paths, Store};
+use nutus::transport::ble;
+use tokio::sync::{mpsc, watch};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Personality {
@@ -25,15 +35,286 @@ fn personality(argv0: &str) -> Personality {
     }
 }
 
+/// Keys on your phone, used from this laptop.
+#[derive(Debug, Parser)]
+#[command(name = "nutus", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Debug, Subcommand)]
+enum Cmd {
+    /// Pair a phone: shows a QR code to scan with the nutus app.
+    Pair {
+        /// Name the phone shows for this laptop (default: the host name).
+        #[arg(long)]
+        name: Option<String>,
+        /// ntfy server for the relay transport (used from a later release).
+        #[arg(long, default_value = "https://ntfy.sh")]
+        ntfy: String,
+    },
+    /// Run the daemon in the foreground.
+    Daemon,
+    /// Round trip to the phone through the daemon.
+    Ping {
+        /// Number of pings.
+        #[arg(short, long, default_value_t = 1)]
+        count: u32,
+    },
+    /// Show the daemon's link state.
+    Status,
+    /// List paired phones.
+    List,
+    /// Forget a paired phone (by name or id prefix).
+    Unpair { phone: String },
+}
+
 fn main() -> ExitCode {
     let argv0 = std::env::args().next().unwrap_or_default();
-    let who = match personality(&argv0) {
-        Personality::Cli => "nutus",
-        Personality::Gpg => "nutus-gpg",
-        Personality::NativeHost => "nutus-native-host",
+    match personality(&argv0) {
+        Personality::Cli => {}
+        Personality::Gpg | Personality::NativeHost => {
+            eprintln!("{argv0}: not implemented in this release");
+            return ExitCode::from(2);
+        }
+    }
+    let cli = Cli::parse();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("NUTUS_LOG")
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("nutus=info,warn")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("nutus: {e}");
+            return ExitCode::FAILURE;
+        }
     };
-    eprintln!("{who} {}: not implemented yet", env!("CARGO_PKG_VERSION"));
-    ExitCode::from(2)
+    match rt.block_on(run(cli.command)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("nutus: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+async fn run(cmd: Cmd) -> Result<(), Error> {
+    let paths = Paths::discover()?;
+    match cmd {
+        Cmd::Pair { name, ntfy } => pair(paths, name, &ntfy).await,
+        Cmd::Daemon => run_daemon(paths).await,
+        Cmd::Ping { count } => {
+            for i in 0..count {
+                if i > 0 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                let r = api::call(&paths.socket(), &Request::Ping).await?;
+                if !r.ok {
+                    return Err(r.error.unwrap_or_default().into());
+                }
+                let us = r.rtt_us.unwrap_or_default();
+                println!("pong in {}.{:03} ms", us / 1000, us % 1000);
+            }
+            Ok(())
+        }
+        Cmd::Status => {
+            let r = api::call(&paths.socket(), &Request::Status).await?;
+            let s = r.status.unwrap_or_default();
+            if s.connected {
+                println!(
+                    "connected to {} (reports itself as {:?})",
+                    s.phone.unwrap_or_default(),
+                    s.phone_reported_name.unwrap_or_default()
+                );
+                println!("rekeys this link: {}", s.rekeys);
+                if let Some(ms) = s.last_rtt_ms {
+                    println!("last round trip: {ms} ms");
+                }
+            } else {
+                println!("no phone connected");
+            }
+            Ok(())
+        }
+        Cmd::List => {
+            let store = blocking(move || Store::open(paths)).await??;
+            if store.pairings().is_empty() {
+                println!("no paired phones; run `nutus pair`");
+            }
+            for p in store.pairings() {
+                println!(
+                    "{}  {}  key {}",
+                    &p.id_hex()[..8],
+                    p.phone_name,
+                    pairing::fingerprint(&p.phone_x25519)
+                );
+            }
+            Ok(())
+        }
+        Cmd::Unpair { phone } => {
+            let mut store = blocking(move || Store::open(paths)).await??;
+            match blocking(move || store.remove_pairing(&phone)).await?? {
+                Some(p) => {
+                    println!(
+                        "forgot {}; remove this laptop in the app and the Bluetooth bond in the \
+                         system settings too",
+                        p.phone_name
+                    );
+                    Ok(())
+                }
+                None => Err("no single paired phone matches".into()),
+            }
+        }
+    }
+}
+
+/// Runs blocking work (keyring, files) off the async threads.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Error> {
+    Ok(tokio::task::spawn_blocking(f).await?)
+}
+
+fn host_name() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|s| s.trim().to_owned())
+        })
+        .or_else(|| {
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_owned())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "laptop".into())
+}
+
+async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Error> {
+    let (mut store, identity) = blocking(move || -> Result<_, Error> {
+        let mut s = Store::open(paths)?;
+        let id = s.identity()?;
+        Ok((s, id))
+    })
+    .await??;
+    let name = name.unwrap_or_else(host_name);
+    let offer = Offer::new(&identity, &name, ntfy)?;
+    let text = offer.qr.to_text()?;
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M)?;
+    let image = code
+        .render::<qrcode::render::unicode::Dense1x2>()
+        .dark_color(qrcode::render::unicode::Dense1x2::Light)
+        .light_color(qrcode::render::unicode::Dense1x2::Dark)
+        .quiet_zone(true)
+        .build();
+    println!("{image}");
+    println!("Scan this code in the nutus app (Pair a laptop). This laptop: {name}");
+    println!("Waiting for the phone (2 minutes)...");
+
+    let adapter = ble::adapter().await?;
+    let want = offer.adv_tag();
+    let (peripheral, ()) = tokio::time::timeout(
+        pairing::PAIRING_TIMEOUT,
+        ble::find(&adapter, |tag| (tag == want).then_some(())),
+    )
+    .await
+    .map_err(|_| "no phone came; scan the code within two minutes")??;
+    println!("Found the phone; connecting. Accept the Bluetooth pairing request if one appears.");
+    let link = ble::BleLink::open(&adapter, peripheral).await?;
+    let paired = pairing::respond(&identity, &offer, &link, |info| async move {
+        println!(
+            "Phone \"{}\" (key {}) wants to pair.",
+            info.name, info.fingerprint
+        );
+        blocking(|| {
+            use std::io::Write;
+            print!("Pair with it? [y/N] ");
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).is_ok()
+                && matches!(line.trim(), "y" | "Y" | "yes")
+        })
+        .await
+        .unwrap_or(false)
+    })
+    .await;
+    let paired = match paired {
+        Ok(p) => p,
+        Err(PairError::PhoneRejected) => return Err("the phone declined".into()),
+        Err(e) => return Err(e.into()),
+    };
+    let phone = paired.pairing.phone_name.clone();
+    blocking(move || store.add_pairing(paired.pairing, &paired.secrets)).await??;
+    println!("Paired with {phone}. Start `nutus daemon` (or restart it) to connect.");
+    Ok(())
+}
+
+async fn run_daemon(paths: Paths) -> Result<(), Error> {
+    let (store, identity) = blocking(move || -> Result<_, Error> {
+        let mut s = Store::open(paths)?;
+        let id = s.identity()?;
+        Ok((s, id))
+    })
+    .await??;
+    tracing::info!(secret_store = ?store.secret_store(), "nutus daemon starting");
+    let listener = api::bind(&store.paths().socket())?;
+    let connector = ble::BleConnector::new().await?;
+    let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+    let (st_tx, st_rx) = watch::channel(LinkStatus::default());
+    tokio::spawn(api::serve(listener, cmd_tx, st_rx));
+
+    let store = std::sync::Mutex::new(store);
+    let targets = || {
+        tokio::task::block_in_place(|| {
+            let Ok(mut s) = store.lock() else {
+                return Vec::new();
+            };
+            if let Err(e) = s.reload() {
+                tracing::warn!("{e}");
+            }
+            let list: Vec<_> = s.pairings().to_vec();
+            list.into_iter()
+                .filter_map(|p| match s.secrets_of(&p) {
+                    Ok(sec) => Some(Target {
+                        pairing: p,
+                        adv_key: sec.adv_key,
+                    }),
+                    Err(e) => {
+                        tracing::warn!(phone = p.phone_name, "{e}");
+                        None
+                    }
+                })
+                .collect()
+        })
+    };
+    let name = host_name();
+    let (timing, backoff) = (Timing::default(), Backoff::default());
+    tokio::select! {
+        () = daemon::run(
+            &identity,
+            &name,
+            targets,
+            &connector,
+            &mut cmd_rx,
+            &st_tx,
+            &timing,
+            &backoff,
+        ) => {}
+        r = tokio::signal::ctrl_c() => r?,
+    }
+    let _ = std::fs::remove_file(store.lock().map_err(|_| "lock")?.paths().socket());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -49,5 +330,11 @@ mod tests {
             personality("nutus-native-host.exe"),
             Personality::NativeHost
         );
+    }
+
+    #[test]
+    fn cli_parses() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
     }
 }
