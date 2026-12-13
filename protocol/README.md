@@ -1,0 +1,94 @@
+# nutus protocol
+
+This directory is the source of truth for everything the laptop and the
+phone exchange. Code follows it, not the other way round.
+
+| File | Content |
+|---|---|
+| `nutus.cddl` | CBOR schema: envelope, every message body, pairing QR code, handshake payloads |
+| `noise.md` | Noise patterns, prologues, PSK derivation, frame layout |
+| `vectors/cbor.json` | Encodings of every message type, plus decode-only and error cases |
+| `vectors/handshake-pair.json` | Pairing: `Noise_IKpsk2` + ML-KEM-768 |
+| `vectors/handshake-session.json` | BLE session: `Noise_KKpsk2` + ML-KEM-768 |
+| `vectors/handshake-oneway.json` | ntfy request and response: `Noise_Kpsk0` + ML-KEM-768 |
+
+## Changing a message
+
+1. Change `nutus.cddl` (and `noise.md` if frames or handshakes change).
+2. Add or update the vectors first: edit the inputs in
+   `crates/nutus-core/src/vectors.rs`, then regenerate:
+   `cargo run -p nutus-core --features test-vectors --example gen_vectors`.
+3. Review the vector diff as carefully as the code diff. A changed byte in an
+   existing vector is a wire-format change and needs a version bump unless
+   the protocol is still unreleased.
+4. Make the code pass: `cargo test --workspace --all-features`, then
+   `python3 scripts/verify-vectors.py` (independent implementations), then the
+   Android tests (`./gradlew :core:testDebugUnitTest`, and on a device
+   `:core:connectedDebugAndroidTest`).
+
+CI fails if the vectors on disk differ from what the code generates
+(`gen_vectors --check`).
+
+## Encoding rules
+
+- RFC 8949 §4.2.1 core deterministic encoding: shortest integers and
+  lengths, definite lengths, map keys sorted bytewise by their encoding and
+  unique. No tags, floats, `null` or `undefined`.
+- Map keys are small integers; their names are in `nutus.cddl`. Negative keys
+  -1 (status) and -2 (reason) mark a failure body in any response.
+- Optional fields are absent rather than holding a default (`false`, `0`,
+  empty list); decoders reject the default as non-canonical.
+- Decoders ignore unknown map keys (forward compatibility) and reject unknown
+  message types, unknown envelope versions and non-deterministic encodings.
+- Text enumerations (purpose, algorithm, protection, storage, status) are
+  open: unknown values decode and are kept, and are refused where they
+  matter. A key with a purpose the phone does not know is never used.
+- A response carries the `id` of its request. The laptop accepts a response
+  only for an outstanding id, and only once.
+- An encoded envelope is at most 65 519 bytes (one Noise message minus its tag).
+
+## Vector format
+
+All byte strings are lowercase hex. Fixed inputs are derived as
+SHA-256(`"nutus-test-vector:<label>:<i>"`) blocks, so they are reproducible
+from the labels in `vectors.rs`.
+
+`cbor.json`: `{format, description, vectors: [...]}`, each vector:
+
+| Field | Meaning |
+|---|---|
+| `name` | unique name |
+| `kind` | `envelope`, `pairing-qr`, `pair-init`, `pair-resp`, `session-init` |
+| `value` | canonical JSON of the decoded value (field names as in the Rust types) |
+| `diag` | CBOR diagnostic notation (RFC 8949 §8) |
+| `cbor` | the encoding |
+| `error` | if present, decoding must fail with this code: `malformed`, `not-canonical`, `missing-field`, `wrong-type`, `wrong-length`, `out-of-range`, `unsupported-version`, `unknown-type`, `duplicate`, `too-large` |
+| `decode_only` | decodes to `value` but is not its encoding (it has unknown keys) |
+
+A checker must decode `cbor` to `value`, re-encode it to `cbor` (unless
+`decode_only`), and encode `value` to `cbor`.
+
+`handshake-*.json`: `{format, description, vectors: [...]}`, each vector:
+
+| Field | Meaning |
+|---|---|
+| `kind` | `pair`, `session` or `oneway` |
+| `protocol_name`, `prologue` | Noise parameters |
+| `initiator`, `responder` | `{device, static_private, static_public, kem_seed, kem_public_sha256, ephemeral_private?}`; `kem_seed` is the 64-byte FIPS 203 seed d ‖ z |
+| `pairing_secret`, `qr` | pairing only |
+| `kem_encaps_rand` | the 32-byte FIPS 203 encapsulation randomness m |
+| `kem_ciphertext`, `kem_shared_secret`, `psk` | ML-KEM results and the Noise PSK |
+| `messages` | `{sender, payload, frame}`: handshake messages, then transport messages (pair and session) |
+| `handshake_hash` | Noise handshake hash (pair and session) |
+
+A checker plays one or both roles with the fixed ephemeral keys and KEM
+randomness and must produce every `frame` byte for byte.
+
+## Who checks the vectors
+
+| Checker | Where |
+|---|---|
+| `crates/nutus-core/tests/vectors.rs` | Rust, both roles |
+| `android/core` JVM tests | Kotlin through UniFFI (host library), phone role, plus the Rust runner |
+| `android/core` instrumented tests and the debug app's spike screen | the same, on the phone (arm64-v8a) |
+| `scripts/verify-vectors.py` | independent implementations: cbor2, cddl-rs, kyber-py, noiseprotocol |

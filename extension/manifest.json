@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "nutus",
+  "version": "0.0.1",
+  "description": "Fills TOTP codes from your phone on allow-listed sites.",
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"],
+    "type": "module"
+  },
+  "permissions": [],
+  "host_permissions": [],
+  "browser_specific_settings": {
+    "gecko": { "id": "nutus@nutus.dev", "strict_min_version": "128.0" }
+  }
+}

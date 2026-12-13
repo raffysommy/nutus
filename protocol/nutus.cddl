@@ -1,0 +1,195 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+;
+; nutus protocol, version 1: message schema (CDDL, RFC 8610).
+;
+; This file is the source of truth for every CBOR structure exchanged by the
+; laptop and the phone. Change it only together with protocol/vectors/.
+;
+; Encoding rules (not expressible in CDDL; see protocol/README.md):
+;   - RFC 8949 §4.2.1 core deterministic encoding: shortest-form integers and
+;     lengths, definite lengths only, map keys sorted bytewise by their
+;     encoding and unique. No tags, floats, null or undefined.
+;   - Optional fields are absent rather than holding their default value
+;     (no `false`, `0` or empty list where the field is optional).
+;   - Decoders ignore unknown map keys; they reject unknown message types,
+;     unknown envelope versions and non-deterministic encodings.
+;   - Responses carry the `id` of the request they answer.
+;   - Enumerations written as `"a" / "b" / tstr` are open: receivers keep
+;     unknown values and refuse them where they matter (a key purpose they
+;     do not know is never used).
+
+; ---------------------------------------------------------------------------
+; Envelope: {v, type, id, ts, body}
+
+envelope = hello-msg / hello-ack-msg / ping-msg / pong-msg
+         / list-keys-msg / keys-msg
+         / sign-request-msg / sign-response-msg
+         / totp-request-msg / totp-response-msg
+         / import-key-msg / import-result-msg
+
+; Fields common to every envelope; each message adds 1 (type) and 4 (body).
+env-common = (
+  0 => 1,          ; v: protocol version
+  2 => id,         ; id: random per request; responses echo it
+  3 => unix-time,  ; ts
+)
+
+; Message type numbers (key 1). 5–15, 20–31, 34–47 and 50–63 are free for
+; release-1 additions; 64–127 are reserved for roadmap messages (approval
+; requests, CTAP relay, PKCS#11); 128 and above are for experiments.
+hello-msg         = { env-common, 1 => 1,  4 => hello }
+hello-ack-msg     = { env-common, 1 => 2,  4 => hello-ack }
+ping-msg          = { env-common, 1 => 3,  4 => empty }
+pong-msg          = { env-common, 1 => 4,  4 => empty }
+list-keys-msg     = { env-common, 1 => 16, 4 => list-keys }
+keys-msg          = { env-common, 1 => 17, 4 => keys }
+sign-request-msg  = { env-common, 1 => 18, 4 => sign-request }
+sign-response-msg = { env-common, 1 => 19, 4 => sign-response }
+totp-request-msg  = { env-common, 1 => 32, 4 => totp-request }
+totp-response-msg = { env-common, 1 => 33, 4 => totp-response }
+import-key-msg    = { env-common, 1 => 48, 4 => import-key }
+import-result-msg = { env-common, 1 => 49, 4 => import-result }
+
+id        = bstr .size 16
+key-id    = bstr .size 16
+unix-time = uint             ; seconds since the epoch
+empty     = {}
+
+; ---------------------------------------------------------------------------
+; Enumerations
+
+purpose    = "ssh-auth" / "git-ssh" / "openpgp" / "totp" / "fido" / "approve"
+           / "pkcs11" / tstr
+alg        = "ecdsa-p256" / "ecdsa-p384" / "ecdsa-p521" / "ed25519" / "rsa"
+           / "hmac-sha1" / "hmac-sha256" / "hmac-sha512" / tstr   ; e.g. "ml-dsa-65" later
+protection = "per-use" / "window" / "app-policy" / tstr
+storage    = "strongbox" / "tee" / "software" / tstr
+key-origin = "generated" / "imported" / tstr
+payload-kind   = "ssh" / "sshsig" / "openpgp" / tstr
+failure-status = "denied" / "timeout" / "error" / tstr
+
+; Failure body, shared by every response type. Key -1 marks a failure.
+failure = {
+  -1 => failure-status,
+  ? -2 => tstr,              ; reason, for logs and display
+}
+
+; ---------------------------------------------------------------------------
+; Bodies
+
+hello = {
+  0 => [+ uint],             ; protocol versions supported
+  1 => tstr,                 ; device name
+  2 => [* tstr],             ; capabilities
+}
+
+hello-ack = {
+  0 => uint,                 ; version chosen
+  1 => tstr,                 ; device name
+  2 => [* tstr],             ; capabilities
+}
+
+list-keys = {
+  ? 0 => purpose,            ; filter
+}
+
+keys = {
+  0 => [* key-info],
+}
+
+key-info = {
+  0 => key-id,
+  1 => alg,
+  2 => purpose,
+  3 => protection,
+  4 => storage,
+  5 => key-origin,
+  6 => tstr,                 ; label
+  7 => unix-time,            ; created
+  ? 8 => bstr,               ; SubjectPublicKeyInfo DER; absent for TOTP accounts
+  ? 9 => [+ tstr],           ; TOTP origin allow-list
+  ? 10 => true,              ; retiring (after `nutus rotate`)
+}
+
+sign-request = {
+  0 => key-id,
+  1 => purpose,              ; must equal the key's purpose
+  2 => sign-payload,
+  ? 3 => 1..4294967295,      ; ssh-agent flags (2 = rsa-sha2-256, 4 = rsa-sha2-512)
+  ? 4 => [+ session-bind],   ; session-bind@openssh.com messages, in order
+  ? 5 => { + tstr => tstr }, ; context reported by the laptop (unverified)
+}
+
+sign-payload = {
+  0 => payload-kind,
+  1 => bstr,                 ; ssh: data to sign; sshsig: SSHSIG blob; openpgp: digest
+  ? 2 => tstr,               ; openpgp: digest algorithm, e.g. "sha256"
+}
+
+session-bind = {
+  0 => bstr,                 ; host key, SSH wire format
+  1 => bstr,                 ; session identifier
+  2 => bstr,                 ; host signature over the session identifier
+  3 => bool,                 ; forwarded
+}
+
+sign-response = { 0 => bstr } / failure    ; signature, SSH or raw per key type
+
+totp-request = {
+  0 => key-id,               ; account
+  1 => tstr,                 ; origin, as seen by the browser extension
+}
+
+totp-response = {
+  0 => tstr,                 ; code
+  1 => uint,                 ; seconds the code remains valid
+} / failure
+
+import-key = {
+  0 => purpose,
+  1 => protection,
+  2 => tstr,                 ; label
+  3 => bstr,                 ; PKCS#8 DER private key
+  ? 4 => unix-time,          ; original creation time (OpenPGP fingerprint)
+}
+
+import-result = {
+  0 => key-id,
+  1 => storage,              ; protection label achieved
+  2 => protection,
+} / failure
+
+; ---------------------------------------------------------------------------
+; Outside the envelope: pairing QR code and handshake payloads
+; (frame layout and Noise parameters: protocol/noise.md)
+
+kem-alg = 1 / uint           ; 1 = ML-KEM-768
+
+pairing-qr = {
+  0 => 1,                    ; QR format version
+  1 => bstr .size 32,        ; laptop static X25519 public key
+  2 => bstr .size 32,        ; SHA-256 of the laptop's ML-KEM-768 public key
+  3 => bstr .size 32,        ; pairing secret
+  4 => tstr,                 ; laptop display name
+  5 => tstr,                 ; ntfy server URL
+}
+
+; Encrypted payload of pair-1 (phone -> laptop).
+pair-init = {
+  0 => kem-alg,
+  1 => bstr,                 ; phone ML-KEM public key (1184 bytes for ML-KEM-768)
+  2 => tstr,                 ; phone display name
+}
+
+; Encrypted payload of pair-2 (laptop -> phone).
+pair-resp = {
+  0 => bstr .size 1184,      ; laptop ML-KEM-768 public key (checked against the QR hash)
+  1 => tstr,                 ; laptop display name
+  2 => bstr .size 16,        ; pairing id
+}
+
+; Encrypted payload of session-1 (initiator -> responder).
+session-init = {
+  0 => kem-alg,
+  1 => bstr,                 ; ML-KEM ciphertext (1088 bytes for ML-KEM-768)
+}

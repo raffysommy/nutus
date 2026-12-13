@@ -1,0 +1,12 @@
+/target/
+**/build/
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/captures/
+*.iml
+.idea/
+extension/node_modules/
+extension/dist/
+__pycache__/
+.venv/
