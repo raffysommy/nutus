@@ -12,6 +12,7 @@ phone exchange. Code follows it, not the other way round.
 | `vectors/handshake-session.json` | BLE session: `Noise_KKpsk2` + ML-KEM-768 |
 | `vectors/handshake-oneway.json` | ntfy request and response: `Noise_Kpsk0` + ML-KEM-768 |
 | `vectors/ble.json` | BLE link layer: fragmentation, reassembly errors, advertising tags (`ble.md`) |
+| `vectors/totp.json` | TOTP: HMAC and truncation (RFC 4226/6238), code timing, `otpauth` URIs, origin normalisation |
 
 ## Changing a message
 
@@ -95,6 +96,18 @@ adv_tags, pairing_adv_tags}`:
 | `adv_tags` | `{adv_key, unix_time, period, tag}` |
 | `pairing_adv_tags` | `{pairing_secret, tag}` |
 
+`totp.json`: `{format, description, hotp, code_time, otpauth, origins}`:
+
+| Field | Meaning |
+|---|---|
+| `hotp` | `{name, alg, secret, counter, digits, hmac, code}`: HMAC of the 8-byte big-endian counter, then dynamic truncation |
+| `code_time` | `{unix_time, period, counter, valid_for}`: the code to return at a time; when fewer than 5 s remain, the next one |
+| `otpauth` | `{uri, parsed}` or `{uri, error}`; `parsed` is `{issuer, account, secret (hex), alg, digits, period}`, `error` one of `not-totp`, `bad-secret`, `bad-algorithm`, `bad-digits`, `bad-period`, `bad-encoding` |
+| `origins` | `{input, origin}`: an origin as typed and its serialised `https` form, or `null` if refused |
+
+The phone computes the HMAC in its Keystore; the vectors check the rest of
+the computation on both sides and the parsing it relies on.
+
 ## Who checks the vectors
 
 | Checker | Where |
@@ -102,4 +115,4 @@ adv_tags, pairing_adv_tags}`:
 | `crates/nutus-core/tests/vectors.rs` | Rust, both roles |
 | `android/core` JVM tests | Kotlin through UniFFI (host library), phone role, plus the Rust runner |
 | `android/core` instrumented tests and the debug app's spike screen | the same, on the phone (arm64-v8a) |
-| `scripts/verify-vectors.py` | independent implementations: cbor2, cddl-rs, kyber-py, noiseprotocol |
+| `scripts/verify-vectors.py` | independent implementations: cbor2, cddl-rs, kyber-py, noiseprotocol, Python's hmac/base64/urllib |

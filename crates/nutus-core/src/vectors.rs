@@ -1670,6 +1670,279 @@ pub fn check_ble_json(json: &str) -> Result<usize> {
     Ok(checks)
 }
 
+// ---------------------------------------------------------------------------
+// TOTP
+
+/// `protocol/vectors/totp.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TotpFile {
+    pub format: u32,
+    pub description: String,
+    pub hotp: Vec<HotpVector>,
+    pub code_time: Vec<CodeTimeVector>,
+    pub otpauth: Vec<OtpauthVector>,
+    pub origins: Vec<OriginVector>,
+}
+
+/// HMAC over the 8-byte counter, then RFC 4226 truncation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotpVector {
+    pub name: String,
+    pub alg: String,
+    pub secret: String,
+    pub counter: u64,
+    pub digits: u32,
+    pub hmac: String,
+    pub code: String,
+}
+
+/// Which counter to use at a time, and for how long the code stays valid.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeTimeVector {
+    pub unix_time: u64,
+    pub period: u32,
+    pub counter: u64,
+    pub valid_for: u32,
+}
+
+/// An `otpauth://` URI: the parsed fields, or an error code.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtpauthVector {
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsed: Option<OtpauthParsed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtpauthParsed {
+    pub issuer: String,
+    pub account: String,
+    pub secret: String,
+    pub alg: String,
+    pub digits: u32,
+    pub period: u32,
+}
+
+/// An origin as typed: its normalised form, or `null` if refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginVector {
+    pub input: String,
+    pub origin: Option<String>,
+}
+
+fn totp_error_code(e: &crate::totp::TotpError) -> &'static str {
+    use crate::totp::TotpError as E;
+    match e {
+        E::NotTotp => "not-totp",
+        E::BadSecret => "bad-secret",
+        E::BadAlgorithm(_) => "bad-algorithm",
+        E::BadDigits => "bad-digits",
+        E::BadPeriod => "bad-period",
+        E::BadEncoding => "bad-encoding",
+        E::BadOrigin(_) => "bad-origin",
+    }
+}
+
+fn hmac_for_vectors(name: &str, alg: &Alg, key: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
+    use hmac::{KeyInit, Mac};
+    fn mac<M: Mac + KeyInit>(key: &[u8], msg: &[u8]) -> Option<Vec<u8>> {
+        let mut m = <M as KeyInit>::new_from_slice(key).ok()?;
+        m.update(msg);
+        Some(m.finalize().into_bytes().to_vec())
+    }
+    match alg {
+        Alg::HmacSha1 => mac::<hmac::Hmac<sha1::Sha1>>(key, msg),
+        Alg::HmacSha256 => mac::<hmac::Hmac<sha2::Sha256>>(key, msg),
+        Alg::HmacSha512 => mac::<hmac::Hmac<sha2::Sha512>>(key, msg),
+        _ => None,
+    }
+    .ok_or_else(|| fail(name, "unsupported HMAC"))
+}
+
+/// Builds `totp.json`.
+pub fn generate_totp() -> Result<TotpFile> {
+    use crate::totp;
+    // RFC 6238 appendix B: the secret is the ASCII digits, repeated to the
+    // hash's block-size-independent lengths 20, 32 and 64.
+    let rfc = |len: usize| -> Vec<u8> { b"1234567890".iter().copied().cycle().take(len).collect() };
+    let mut hotp = Vec::new();
+    for (alg, len) in [
+        (Alg::HmacSha1, 20),
+        (Alg::HmacSha256, 32),
+        (Alg::HmacSha512, 64),
+    ] {
+        for t in [59u64, 1_111_111_109, 1_234_567_890, 20_000_000_000] {
+            let name = format!("rfc6238/{}/{t}", alg.as_str());
+            let key = rfc(len);
+            let counter = t / 30;
+            let h = hmac_for_vectors(&name, &alg, &key, &totp::counter_bytes(counter))?;
+            let code = totp::truncate(&h, 8).ok_or_else(|| fail(&name, "truncate"))?;
+            hotp.push(HotpVector {
+                name,
+                alg: alg.as_str().into(),
+                secret: hex::encode(&key),
+                counter,
+                digits: 8,
+                hmac: hex::encode(&h),
+                code,
+            });
+        }
+    }
+    let key = fixed_bytes("totp/secret", 20);
+    for (counter, digits) in [(0u64, 6u32), (1, 6), (56_666_666, 7)] {
+        let name = format!("fixed/{counter}/{digits}");
+        let h = hmac_for_vectors(&name, &Alg::HmacSha1, &key, &totp::counter_bytes(counter))?;
+        let code = totp::truncate(&h, digits).ok_or_else(|| fail(&name, "truncate"))?;
+        hotp.push(HotpVector {
+            name,
+            alg: "hmac-sha1".into(),
+            secret: hex::encode(&key),
+            counter,
+            digits,
+            hmac: hex::encode(&h),
+            code,
+        });
+    }
+    let code_time = [
+        (60u64, 30u32),
+        (84, 30),
+        (85, 30),
+        (86, 30),
+        (89, 30),
+        (1_797_196_619, 30),
+        (119, 60),
+        (116, 60),
+    ]
+    .into_iter()
+    .map(|(unix_time, period)| {
+        let (counter, valid_for) = totp::code_time(unix_time, period);
+        CodeTimeVector {
+            unix_time,
+            period,
+            counter,
+            valid_for,
+        }
+    })
+    .collect();
+    let otpauth = [
+        "otpauth://totp/ACME%20Co:john.doe@email.com?secret=HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ&issuer=ACME%20Co&algorithm=SHA256&digits=8&period=60",
+        "otpauth://totp/Microsoft:alice@contoso.com?secret=jbswy3dpehpk3pxp&issuer=Microsoft",
+        "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP",
+        "OTPAUTH://TOTP/Example:bob?SECRET=JBSW%20Y3DP%20EHPK%203PXP&Algorithm=sha512&unknown=1",
+        "otpauth://hotp/alice?secret=JBSWY3DPEHPK3PXP&counter=0",
+        "otpauth://totp/alice",
+        "otpauth://totp/alice?secret=JBSW",
+        "otpauth://totp/alice?secret=JBSWY3DPEHPK3PX1",
+        "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&digits=5",
+        "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&period=0",
+        "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&algorithm=MD5",
+        "otpauth://totp/al%2ice?secret=JBSWY3DPEHPK3PXP",
+    ]
+    .into_iter()
+    .map(|uri| match totp::parse_otpauth(uri) {
+        Ok(o) => OtpauthVector {
+            uri: uri.into(),
+            parsed: Some(OtpauthParsed {
+                issuer: o.issuer.clone(),
+                account: o.account.clone(),
+                secret: hex::encode(&*o.secret),
+                alg: o.alg.as_str().into(),
+                digits: o.digits,
+                period: o.period,
+            }),
+            error: None,
+        },
+        Err(e) => OtpauthVector {
+            uri: uri.into(),
+            parsed: None,
+            error: Some(totp_error_code(&e).into()),
+        },
+    })
+    .collect();
+    let origins = [
+        "https://login.microsoftonline.com",
+        "Login.MicrosoftOnline.com/",
+        "https://example.com:443",
+        "https://example.com:8443",
+        "http://example.com",
+        "https://example.com/login",
+        "https://user@example.com",
+        "https://localhost",
+        "https://exa_mple.com",
+        "https://-bad.example.com",
+        "ftp://example.com",
+    ]
+    .into_iter()
+    .map(|input| OriginVector {
+        input: input.into(),
+        origin: totp::normalize_origin(input).ok(),
+    })
+    .collect();
+    Ok(TotpFile {
+        format: FORMAT_VERSION,
+        description: "TOTP: HMAC + RFC 4226 truncation, code timing (next code when fewer than 5 s remain), otpauth URI parsing, origin normalisation".into(),
+        hotp,
+        code_time,
+        otpauth,
+        origins,
+    })
+}
+
+/// Checks `totp.json` against this implementation.
+pub fn check_totp_json(json: &str) -> Result<usize> {
+    use crate::totp;
+    let n = "totp.json";
+    let file: TotpFile = serde_json::from_str(json).map_err(|e| fail(n, e))?;
+    let mut checks = 0;
+    for v in &file.hotp {
+        let name = v.name.as_str();
+        let key = unhex(name, "secret", &v.secret)?;
+        let alg = Alg::from_text(&v.alg);
+        let h = hmac_for_vectors(name, &alg, &key, &totp::counter_bytes(v.counter))?;
+        expect_eq(name, "hmac", &h, &v.hmac)?;
+        let code = totp::truncate(&h, v.digits).ok_or_else(|| fail(name, "truncate"))?;
+        if code != v.code {
+            return Err(fail(name, format!("code {code}, expected {}", v.code)));
+        }
+        checks += 1;
+    }
+    for v in &file.code_time {
+        if totp::code_time(v.unix_time, v.period) != (v.counter, v.valid_for) {
+            return Err(fail(n, format!("code time at {}", v.unix_time)));
+        }
+        checks += 1;
+    }
+    for v in &file.otpauth {
+        let got = match totp::parse_otpauth(&v.uri) {
+            Ok(o) => (
+                Some(OtpauthParsed {
+                    issuer: o.issuer.clone(),
+                    account: o.account.clone(),
+                    secret: hex::encode(&*o.secret),
+                    alg: o.alg.as_str().into(),
+                    digits: o.digits,
+                    period: o.period,
+                }),
+                None,
+            ),
+            Err(e) => (None, Some(totp_error_code(&e).to_owned())),
+        };
+        if got != (v.parsed.clone(), v.error.clone()) {
+            return Err(fail(n, format!("otpauth {}", v.uri)));
+        }
+        checks += 1;
+    }
+    for v in &file.origins {
+        if totp::normalize_origin(&v.input).ok() != v.origin {
+            return Err(fail(n, format!("origin {}", v.input)));
+        }
+        checks += 1;
+    }
+    Ok(checks)
+}
+
 /// Every vector file: (file name, generated JSON).
 pub fn generate_all() -> Result<Vec<(&'static str, String)>> {
     fn pretty<T: Serialize>(t: &T) -> Result<String> {
@@ -1683,6 +1956,7 @@ pub fn generate_all() -> Result<Vec<(&'static str, String)>> {
         ("handshake-session.json", pretty(&generate_session()?)?),
         ("handshake-oneway.json", pretty(&generate_oneway()?)?),
         ("ble.json", pretty(&generate_ble()?)?),
+        ("totp.json", pretty(&generate_totp()?)?),
     ])
 }
 
@@ -1692,6 +1966,8 @@ pub fn check_file(name: &str, json: &str) -> Result<usize> {
         check_cbor_json(json)
     } else if name == "ble.json" {
         check_ble_json(json)
+    } else if name == "totp.json" {
+        check_totp_json(json)
     } else {
         check_handshake_json(json)
     }

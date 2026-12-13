@@ -31,7 +31,9 @@ hmac = "=0.13.0"
 libcrux-ml-kem = { version = "=0.0.13", default-features = false, features = ["std", "mlkem768"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+sha1 = "=0.11.0"
 sha2 = "=0.11.3"
+tempfile = "=3.27.0"
 snow = { version = "=0.10.3", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom", "std"] }
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.2", features = ["sync", "rt", "macros", "time"] }

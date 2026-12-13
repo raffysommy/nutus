@@ -1,0 +1,315 @@
+{
+  "format": 1,
+  "description": "TOTP: HMAC + RFC 4226 truncation, code timing (next code when fewer than 5 s remain), otpauth URI parsing, origin normalisation",
+  "hotp": [
+    {
+      "name": "rfc6238/hmac-sha1/59",
+      "alg": "hmac-sha1",
+      "secret": "3132333435363738393031323334353637383930",
+      "counter": 1,
+      "digits": 8,
+      "hmac": "75a48a19d4cbe100644e8ac1397eea747a2d33ab",
+      "code": "94287082"
+    },
+    {
+      "name": "rfc6238/hmac-sha1/1111111109",
+      "alg": "hmac-sha1",
+      "secret": "3132333435363738393031323334353637383930",
+      "counter": 37037036,
+      "digits": 8,
+      "hmac": "278c02e53610f84c40bd9135acd4101012410a14",
+      "code": "07081804"
+    },
+    {
+      "name": "rfc6238/hmac-sha1/1234567890",
+      "alg": "hmac-sha1",
+      "secret": "3132333435363738393031323334353637383930",
+      "counter": 41152263,
+      "digits": 8,
+      "hmac": "907cd1a9116564ecb9d5d1780325f246173fe703",
+      "code": "89005924"
+    },
+    {
+      "name": "rfc6238/hmac-sha1/20000000000",
+      "alg": "hmac-sha1",
+      "secret": "3132333435363738393031323334353637383930",
+      "counter": 666666666,
+      "digits": 8,
+      "hmac": "ab07e97e2c1278769dbcd75783aabde75ed8550a",
+      "code": "65353130"
+    },
+    {
+      "name": "rfc6238/hmac-sha256/59",
+      "alg": "hmac-sha256",
+      "secret": "3132333435363738393031323334353637383930313233343536373839303132",
+      "counter": 1,
+      "digits": 8,
+      "hmac": "392514c9dd4165d4709456062c78e04e16e68718515951333bdb8b26caa3053c",
+      "code": "46119246"
+    },
+    {
+      "name": "rfc6238/hmac-sha256/1111111109",
+      "alg": "hmac-sha256",
+      "secret": "3132333435363738393031323334353637383930313233343536373839303132",
+      "counter": 37037036,
+      "digits": 8,
+      "hmac": "4eed729864525d771326c6049bc885629fb8813ebb417e5704df02358793f056",
+      "code": "68084774"
+    },
+    {
+      "name": "rfc6238/hmac-sha256/1234567890",
+      "alg": "hmac-sha256",
+      "secret": "3132333435363738393031323334353637383930313233343536373839303132",
+      "counter": 41152263,
+      "digits": 8,
+      "hmac": "3befb8821caef9df4e05790da0966163f4e38feee7f71fcd289c3de48d3486d9",
+      "code": "91819424"
+    },
+    {
+      "name": "rfc6238/hmac-sha256/20000000000",
+      "alg": "hmac-sha256",
+      "secret": "3132333435363738393031323334353637383930313233343536373839303132",
+      "counter": 666666666,
+      "digits": 8,
+      "hmac": "1363cc0ee3557f092e5b55ea3ddb06bcd20f063ce393ccf670059e3ca44941f8",
+      "code": "77737706"
+    },
+    {
+      "name": "rfc6238/hmac-sha512/59",
+      "alg": "hmac-sha512",
+      "secret": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334",
+      "counter": 1,
+      "digits": 8,
+      "hmac": "6f76f324230cefda1d3f65309a0badb36efce9528ada64967d71e4e9d74c4aa37fe7650f931ab86ddccc2d38962d720ee626a20feb311b485a92e3bb0796df28",
+      "code": "90693936"
+    },
+    {
+      "name": "rfc6238/hmac-sha512/1111111109",
+      "alg": "hmac-sha512",
+      "secret": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334",
+      "counter": 37037036,
+      "digits": 8,
+      "hmac": "b3381250260d6a9e811ae58dfa406705e38c804c97528d5a7ed8ee533331f8c43cc3454911ad1d2761f9380170c0b180a657e3a944c796e05d09f2d1630b7505",
+      "code": "25091201"
+    },
+    {
+      "name": "rfc6238/hmac-sha512/1234567890",
+      "alg": "hmac-sha512",
+      "secret": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334",
+      "counter": 41152263,
+      "digits": 8,
+      "hmac": "87d0cfb5d4e968d7d9041a5cf21dd7d460705784004f0244edb98004e6cf9942ace539d621c97dc0fb75f6f10d64af1f09ecae83ea7f1213c7fa187dfaf6b938",
+      "code": "93441116"
+    },
+    {
+      "name": "rfc6238/hmac-sha512/20000000000",
+      "alg": "hmac-sha512",
+      "secret": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334",
+      "counter": 666666666,
+      "digits": 8,
+      "hmac": "562298a02af13e7522127adee3dc6678d53669ca2b7016186968f9a9c14f51d1e7098ba91293a01b5f3bab4207a2af5ce332a45f2c2ff2b9885aa42ff61cb426",
+      "code": "47863826"
+    },
+    {
+      "name": "fixed/0/6",
+      "alg": "hmac-sha1",
+      "secret": "9d68f02a1287e95482c08b1112966d22f1da97f6",
+      "counter": 0,
+      "digits": 6,
+      "hmac": "a77f46216f7cabdd9ed99e0bf2df9660064a93f0",
+      "code": "652449"
+    },
+    {
+      "name": "fixed/1/6",
+      "alg": "hmac-sha1",
+      "secret": "9d68f02a1287e95482c08b1112966d22f1da97f6",
+      "counter": 1,
+      "digits": 6,
+      "hmac": "7c497b48ffb4e421d2c3e7eb47ca7f73d0201550",
+      "code": "190472"
+    },
+    {
+      "name": "fixed/56666666/7",
+      "alg": "hmac-sha1",
+      "secret": "9d68f02a1287e95482c08b1112966d22f1da97f6",
+      "counter": 56666666,
+      "digits": 7,
+      "hmac": "a306248a55b3d51ce3369b71b1dc8d43181020ee",
+      "code": "2500880"
+    }
+  ],
+  "code_time": [
+    {
+      "unix_time": 60,
+      "period": 30,
+      "counter": 2,
+      "valid_for": 30
+    },
+    {
+      "unix_time": 84,
+      "period": 30,
+      "counter": 2,
+      "valid_for": 6
+    },
+    {
+      "unix_time": 85,
+      "period": 30,
+      "counter": 2,
+      "valid_for": 5
+    },
+    {
+      "unix_time": 86,
+      "period": 30,
+      "counter": 3,
+      "valid_for": 34
+    },
+    {
+      "unix_time": 89,
+      "period": 30,
+      "counter": 3,
+      "valid_for": 31
+    },
+    {
+      "unix_time": 1797196619,
+      "period": 30,
+      "counter": 59906554,
+      "valid_for": 31
+    },
+    {
+      "unix_time": 119,
+      "period": 60,
+      "counter": 2,
+      "valid_for": 61
+    },
+    {
+      "unix_time": 116,
+      "period": 60,
+      "counter": 2,
+      "valid_for": 64
+    }
+  ],
+  "otpauth": [
+    {
+      "uri": "otpauth://totp/ACME%20Co:john.doe@email.com?secret=HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ&issuer=ACME%20Co&algorithm=SHA256&digits=8&period=60",
+      "parsed": {
+        "issuer": "ACME Co",
+        "account": "john.doe@email.com",
+        "secret": "3dc6caa4824a6d288767b2331e20b43166cb85d9",
+        "alg": "hmac-sha256",
+        "digits": 8,
+        "period": 60
+      }
+    },
+    {
+      "uri": "otpauth://totp/Microsoft:alice@contoso.com?secret=jbswy3dpehpk3pxp&issuer=Microsoft",
+      "parsed": {
+        "issuer": "Microsoft",
+        "account": "alice@contoso.com",
+        "secret": "48656c6c6f21deadbeef",
+        "alg": "hmac-sha1",
+        "digits": 6,
+        "period": 30
+      }
+    },
+    {
+      "uri": "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP",
+      "parsed": {
+        "issuer": "",
+        "account": "alice",
+        "secret": "48656c6c6f21deadbeef",
+        "alg": "hmac-sha1",
+        "digits": 6,
+        "period": 30
+      }
+    },
+    {
+      "uri": "OTPAUTH://TOTP/Example:bob?SECRET=JBSW%20Y3DP%20EHPK%203PXP&Algorithm=sha512&unknown=1",
+      "parsed": {
+        "issuer": "Example",
+        "account": "bob",
+        "secret": "48656c6c6f21deadbeef",
+        "alg": "hmac-sha512",
+        "digits": 6,
+        "period": 30
+      }
+    },
+    {
+      "uri": "otpauth://hotp/alice?secret=JBSWY3DPEHPK3PXP&counter=0",
+      "error": "not-totp"
+    },
+    {
+      "uri": "otpauth://totp/alice",
+      "error": "bad-secret"
+    },
+    {
+      "uri": "otpauth://totp/alice?secret=JBSW",
+      "error": "bad-secret"
+    },
+    {
+      "uri": "otpauth://totp/alice?secret=JBSWY3DPEHPK3PX1",
+      "error": "bad-secret"
+    },
+    {
+      "uri": "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&digits=5",
+      "error": "bad-digits"
+    },
+    {
+      "uri": "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&period=0",
+      "error": "bad-period"
+    },
+    {
+      "uri": "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&algorithm=MD5",
+      "error": "bad-algorithm"
+    },
+    {
+      "uri": "otpauth://totp/al%2ice?secret=JBSWY3DPEHPK3PXP",
+      "error": "bad-encoding"
+    }
+  ],
+  "origins": [
+    {
+      "input": "https://login.microsoftonline.com",
+      "origin": "https://login.microsoftonline.com"
+    },
+    {
+      "input": "Login.MicrosoftOnline.com/",
+      "origin": "https://login.microsoftonline.com"
+    },
+    {
+      "input": "https://example.com:443",
+      "origin": "https://example.com"
+    },
+    {
+      "input": "https://example.com:8443",
+      "origin": "https://example.com:8443"
+    },
+    {
+      "input": "http://example.com",
+      "origin": null
+    },
+    {
+      "input": "https://example.com/login",
+      "origin": null
+    },
+    {
+      "input": "https://user@example.com",
+      "origin": null
+    },
+    {
+      "input": "https://localhost",
+      "origin": null
+    },
+    {
+      "input": "https://exa_mple.com",
+      "origin": null
+    },
+    {
+      "input": "https://-bad.example.com",
+      "origin": null
+    },
+    {
+      "input": "ftp://example.com",
+      "origin": null
+    }
+  ]
+}

@@ -51,6 +51,27 @@ pub enum Command {
     Ping {
         reply: oneshot::Sender<Result<Duration, String>>,
     },
+    /// A request to the phone and its response message. `limit` bounds the
+    /// wait (the phone may ask its user first).
+    Request {
+        msg: Message,
+        limit: Duration,
+        reply: oneshot::Sender<Result<Message, String>>,
+    },
+}
+
+impl Command {
+    /// Answers the command with an error without sending anything.
+    pub fn refuse(self, why: &str) {
+        match self {
+            Self::Ping { reply } => {
+                let _ = reply.send(Err(why.to_owned()));
+            }
+            Self::Request { reply, .. } => {
+                let _ = reply.send(Err(why.to_owned()));
+            }
+        }
+    }
 }
 
 /// What the daemon reports about the current link.
@@ -105,7 +126,26 @@ pub async fn handshake(
 
 struct Pending {
     sent: Instant,
-    reply: Option<oneshot::Sender<Result<Duration, String>>>,
+    deadline: Instant,
+    reply: Option<Reply>,
+}
+
+enum Reply {
+    Ping(oneshot::Sender<Result<Duration, String>>),
+    Message(oneshot::Sender<Result<Message, String>>),
+}
+
+impl Reply {
+    fn fail(self, why: &str) {
+        match self {
+            Self::Ping(r) => {
+                let _ = r.send(Err(why.to_owned()));
+            }
+            Self::Message(r) => {
+                let _ = r.send(Err(why.to_owned()));
+            }
+        }
+    }
 }
 
 /// One session on a connected link, until the link fails. `status` is
@@ -177,26 +217,48 @@ pub async fn run(
         }
         let ping_at = last_activity + timing.ping_every;
         let rekey_deadline = rekey.as_ref().map(|(_, d)| *d);
+        let expire_at = pending
+            .values()
+            .filter(|p| p.reply.is_some())
+            .map(|p| p.deadline)
+            .min();
 
         tokio::select! {
             cmd = commands.recv(), if rekey.is_none() => {
-                let Some(Command::Ping { reply }) = cmd else {
+                let (msg, limit, reply) = match cmd {
+                    Some(Command::Ping { reply }) => (Message::Ping, timing.step_timeout, Reply::Ping(reply)),
+                    Some(Command::Request { msg, limit, reply }) => (msg, limit, Reply::Message(reply)),
                     // The daemon is shutting down.
-                    return Ok(());
+                    None => return Ok(()),
                 };
-                let env = channel::request(Message::Ping)?;
+                let env = channel::request(msg)?;
                 channel::send(link, &mut session, &env).await?;
                 frames += 1;
-                pending.insert(env.id.clone(), Pending { sent: Instant::now(), reply: Some(reply) });
+                let sent = Instant::now();
+                pending.insert(env.id.clone(), Pending { sent, deadline: sent + limit, reply: Some(reply) });
+            }
+            () = async {
+                match expire_at {
+                    Some(d) => tokio::time::sleep_until(d).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let now = Instant::now();
+                for p in pending.values_mut() {
+                    if p.deadline <= now && let Some(r) = p.reply.take() {
+                        r.fail("the phone did not answer in time");
+                    }
+                }
             }
             () = tokio::time::sleep_until(ping_at), if rekey.is_none() => {
-                // Requests that outlived the step timeout fail.
+                // Forget requests past their deadline.
+                let now = Instant::now();
                 pending.retain(|_, p| {
-                    if p.sent.elapsed() < timing.step_timeout {
+                    if p.deadline > now {
                         return true;
                     }
                     if let Some(r) = p.reply.take() {
-                        let _ = r.send(Err("the phone did not answer".into()));
+                        r.fail("the phone did not answer");
                     }
                     false
                 });
@@ -206,7 +268,8 @@ pub async fn run(
                 let env = channel::request(Message::Ping)?;
                 channel::send(link, &mut session, &env).await?;
                 frames += 1;
-                pending.insert(env.id.clone(), Pending { sent: Instant::now(), reply: None });
+                let sent = Instant::now();
+                pending.insert(env.id.clone(), Pending { sent, deadline: sent + timing.step_timeout, reply: None });
                 missed += 1;
                 last_activity = Instant::now();
             }
@@ -261,8 +324,12 @@ async fn handle(
                 status.send_modify(|s| {
                     s.last_rtt_ms = Some(u64::try_from(rtt.as_millis()).unwrap_or(u64::MAX));
                 });
-                if let Some(r) = p.reply {
-                    let _ = r.send(Ok(rtt));
+                match p.reply {
+                    Some(Reply::Ping(r)) => {
+                        let _ = r.send(Ok(rtt));
+                    }
+                    Some(r @ Reply::Message(_)) => r.fail("unexpected Pong"),
+                    None => {}
                 }
             }
         }
@@ -273,9 +340,16 @@ async fn handle(
             channel::send(link, session, &channel::response(&env, Message::Pong)).await?;
             *frames += 1;
         }
-        other => {
-            tracing::debug!(type_id = other.type_id(), "ignoring message");
-        }
+        other => match pending.remove(&env.id) {
+            Some(Pending {
+                reply: Some(Reply::Message(r)),
+                ..
+            }) => {
+                let _ = r.send(Ok(other));
+            }
+            Some(Pending { reply: Some(r), .. }) => r.fail("unexpected response"),
+            _ => tracing::debug!(type_id = other.type_id(), "ignoring message"),
+        },
     }
     Ok(())
 }

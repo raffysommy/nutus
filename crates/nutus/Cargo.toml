@@ -35,6 +35,7 @@ zbus.workspace = true
 [dev-dependencies]
 nutus-core = { workspace = true, features = ["test-vectors"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true
