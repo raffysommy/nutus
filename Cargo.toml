@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["crates/nutus-core", "crates/nutus", "crates/nutus-ffi"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+nutus-core = { path = "crates/nutus-core" }
+async-trait = "=0.1.92"
+bytes = "=1.12.2"
+ciborium = "=0.2.2"
+getrandom = "=0.4.4"
+hex = "=0.4.3"
+hkdf = "=0.13.0"
+libcrux-ml-kem = { version = "=0.0.13", default-features = false, features = ["std", "mlkem768"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "=0.11.3"
+snow = { version = "=0.10.3", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom", "std"] }
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.2", features = ["sync", "rt", "macros", "time"] }
+uniffi = "=0.33.0"
+zeroize = { version = "=1.9.2", features = ["zeroize_derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+# Keep the symbol table: uniffi-bindgen reads its metadata from it. AGP strips
+# the Android library when packaging.
+strip = "debuginfo"

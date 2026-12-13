@@ -1,0 +1,90 @@
+# Noise and ML-KEM parameters (protocol version 1)
+
+Every channel is a Noise handshake (X25519, ChaChaPoly, BLAKE2s) whose PSK
+comes from an ML-KEM-768 (FIPS 203) shared secret, so recorded traffic stays
+confidential unless both X25519 and ML-KEM-768 are broken. Authentication is
+classical: static X25519 keys pinned at pairing.
+
+Each side holds a static X25519 key pair and a static ML-KEM-768 key pair,
+stored as its 64-byte seed (d ‖ z).
+
+## Frames
+
+Every message on a transport is one frame: a type byte, then the body.
+
+| Type | Name | Direction | Body |
+|---|---|---|---|
+| 0x01 | pair-1 | phone → laptop | Noise IKpsk2 message 1 |
+| 0x02 | pair-2 | laptop → phone | ML-KEM ciphertext (1088 B) ‖ Noise IKpsk2 message 2 |
+| 0x03 | session-1 | initiator → responder | Noise KKpsk2 message 1 |
+| 0x04 | session-2 | responder → initiator | Noise KKpsk2 message 2 |
+| 0x05 | transport | both | Noise transport message |
+| 0x06 | oneway | sender → receiver | ML-KEM ciphertext (1088 B) ‖ Noise Kpsk0 message |
+
+0x00 and 0x80–0xff are reserved. A different KEM or suite gets new frame
+types; there are no flags. BLE fragments frames below this layer.
+
+## Pairing: `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`
+
+Prologue `"nutus/1/pair"`. The phone is the initiator; it knows the laptop's
+static X25519 key from the QR code (`pairing-qr` in `nutus.cddl`), which
+also carries SHA-256 of the laptop's ML-KEM public key and a 32-byte
+pairing secret.
+
+```
+pair-1  phone → laptop   -> e, es, s, ss       payload: pair-init {kem-alg, phone ML-KEM pk, phone name}
+        laptop: ct, ss = ML-KEM.Encaps(phone ML-KEM pk)
+        psk = HKDF-SHA256(salt = pairing secret, ikm = ss, info = "nutus/1/pair-psk"), 32 bytes
+pair-2  laptop → phone   ct ‖ <- e, ee, se, psk   payload: pair-resp {laptop ML-KEM pk, laptop name, pairing id}
+        phone: ss = ML-KEM.Decaps(ct); same psk; checks SHA-256(laptop ML-KEM pk) against the QR code
+```
+
+- Knowing the pairing secret proves the phone scanned this QR code; the
+  laptop learns the phone's static keys from pair-1.
+- The pair-1 payload is protected by X25519 only; it holds the phone's ML-KEM
+  public key and name, neither of them secret. Everything from pair-2 on
+  depends on the ML-KEM secret too.
+- The ciphertext travels outside the Noise message. Tampering with it changes
+  the PSK and pair-2 fails to decrypt.
+- The QR code holds only the hash of the laptop's ML-KEM key because the
+  1184-byte key would make the code hard to scan; the full key arrives
+  encrypted in pair-2.
+
+## BLE sessions: `Noise_KKpsk2_25519_ChaChaPoly_BLAKE2s`
+
+Prologue `"nutus/1/kk"`. The laptop (GATT central) is the initiator.
+
+```
+session-1  laptop → phone   -> e, es, ss        payload: session-init {kem-alg, ct}
+           ct, ss = ML-KEM.Encaps(phone's static ML-KEM pk); psk = ss
+session-2  phone → laptop   <- e, ee, se, psk   payload: empty
+```
+
+Then transport frames. Nonces give ordering and replay protection. Rekeying
+(every 2^16 messages or 1 hour) arrives with Phase 1.
+
+KK needs the responder to know which laptop is connecting. A phone paired
+with several laptops tries each pinned laptop key on session-1 until one
+decrypts (Phase 1).
+
+## ntfy messages: `Noise_Kpsk0_25519_ChaChaPoly_BLAKE2s`
+
+Prologue `"nutus/1/k"`. Each request and each response is a standalone
+one-way message from sender to receiver, both static keys known.
+
+```
+oneway  sender → receiver   ct ‖ -> psk, e, es, ss   payload: envelope
+        ct, ss = ML-KEM.Encaps(receiver's static ML-KEM pk); psk = ss
+```
+
+Replay protection is in the envelope: random 16-byte `id`, `ts` within
+±120 s, and a cache of ids seen in that window. A response carries its
+request's id and is accepted once.
+
+## Implementation notes
+
+- `snow` 0.10 with PSKs set mid-handshake (`set_psk`) for psk2.
+- `libcrux-ml-kem` 0.0.13: seeded key generation and encapsulation. Received
+  ML-KEM public keys pass the FIPS 203 modulus check before use.
+- Deterministic ephemeral keys and KEM randomness exist only behind the
+  `test-vectors` cargo feature, which release builds never enable.
