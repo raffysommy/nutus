@@ -10,7 +10,7 @@
 
 use super::frame::{self, FrameType};
 use super::kem;
-use super::{HybridError, PeerKeys, Rand, StaticIdentity, params, read, write};
+use super::{HybridError, PeerKeys, Rand, StaticIdentity, read, write};
 
 /// Noise protocol name.
 pub const PATTERN: &str = "Noise_Kpsk0_25519_ChaChaPoly_BLAKE2s";
@@ -44,9 +44,8 @@ fn seal_with(
     rand: Rand<'_>,
 ) -> Result<Vec<u8>, HybridError> {
     let (ct, ss) = kem::encapsulate(&receiver.kem_public, rand.kem_encaps()?)?;
-    let mut hs = rand
-        .builder(snow::Builder::new(params(PATTERN)?))
-        .local_private_key(sender.x25519_private())?
+    let mut hs = sender
+        .builder(PATTERN, rand)?
         .remote_public_key(&receiver.x25519)?
         .prologue(PROLOGUE)?
         .psk(0, &ss)?
@@ -64,8 +63,8 @@ pub fn open(
     let body = frame::expect(frame_bytes, FrameType::Oneway)?;
     let (ct, msg) = frame::split_ct(body)?;
     let ss = receiver.kem().decapsulate(ct)?;
-    let mut hs = snow::Builder::new(params(PATTERN)?)
-        .local_private_key(receiver.x25519_private())?
+    let mut hs = receiver
+        .builder(PATTERN, Rand::os())?
         .remote_public_key(sender_x25519)?
         .prologue(PROLOGUE)?
         .psk(0, &ss)?

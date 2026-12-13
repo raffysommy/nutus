@@ -21,7 +21,7 @@
 ; ---------------------------------------------------------------------------
 ; Envelope: {v, type, id, ts, body}
 
-envelope = hello-msg / hello-ack-msg / ping-msg / pong-msg
+envelope = hello-msg / hello-ack-msg / ping-msg / pong-msg / pair-confirm-msg
          / list-keys-msg / keys-msg
          / sign-request-msg / sign-response-msg
          / totp-request-msg / totp-response-msg
@@ -34,13 +34,14 @@ env-common = (
   3 => unix-time,  ; ts
 )
 
-; Message type numbers (key 1). 5–15, 20–31, 34–47 and 50–63 are free for
+; Message type numbers (key 1). 6–15, 20–31, 34–47 and 50–63 are free for
 ; release-1 additions; 64–127 are reserved for roadmap messages (approval
 ; requests, CTAP relay, PKCS#11); 128 and above are for experiments.
 hello-msg         = { env-common, 1 => 1,  4 => hello }
 hello-ack-msg     = { env-common, 1 => 2,  4 => hello-ack }
 ping-msg          = { env-common, 1 => 3,  4 => empty }
 pong-msg          = { env-common, 1 => 4,  4 => empty }
+pair-confirm-msg  = { env-common, 1 => 5,  4 => pair-confirm }
 list-keys-msg     = { env-common, 1 => 16, 4 => list-keys }
 keys-msg          = { env-common, 1 => 17, 4 => keys }
 sign-request-msg  = { env-common, 1 => 18, 4 => sign-request }
@@ -54,6 +55,14 @@ id        = bstr .size 16
 key-id    = bstr .size 16
 unix-time = uint             ; seconds since the epoch
 empty     = {}
+
+; Sent by each side over the new session once its user has accepted or
+; rejected a pairing; the pairing is kept only when both sides accept. The
+; phone's acceptance carries its BLE advertising key (protocol/ble.md).
+pair-confirm = {
+  0 => bool,                 ; accepted
+  ? 1 => bstr .size 32,      ; adv key (phone only, when accepted)
+}
 
 ; ---------------------------------------------------------------------------
 ; Enumerations
@@ -186,6 +195,7 @@ pair-resp = {
   0 => bstr .size 1184,      ; laptop ML-KEM-768 public key (checked against the QR hash)
   1 => tstr,                 ; laptop display name
   2 => bstr .size 16,        ; pairing id
+  3 => bstr .size 32,        ; pairing key (per-pairing secret; ntfy topics derive from it)
 }
 
 ; Encrypted payload of session-1 (initiator -> responder).

@@ -29,7 +29,9 @@ import kotlinx.serialization.json.jsonPrimitive
  * vector byte for byte. Debug builds only.
  */
 object VectorReplay {
-    val FILES = listOf("cbor.json", "handshake-pair.json", "handshake-session.json", "handshake-oneway.json")
+    val FILES = listOf(
+        "cbor.json", "handshake-pair.json", "handshake-session.json", "handshake-oneway.json", "ble.json",
+    )
 
     data class Result(val file: String, val vectors: Int, val checks: Int, val rustVectors: Int)
 
@@ -41,6 +43,7 @@ object VectorReplay {
     fun run(file: String, json: String): Result {
         val checks = Counter()
         val root = Json.parseToJsonElement(json).jsonObject
+        if (file == "ble.json") return ble(root, json, checks)
         val vectors = root.getValue("vectors").jsonArray.map { it.jsonObject }
         for (v in vectors) {
             when (file) {
@@ -126,6 +129,15 @@ object VectorReplay {
         val phone = identity(phoneParty, c)
         identity(laptopParty, c)
         val qr = decodePairingQr(v.str("qr").unhex())
+        val fromText = dev.nutus.core.parsePairingQrText(v.str("qr_text"))
+        c.expect(
+            fromText.laptopX25519.contentEquals(qr.laptopX25519) &&
+                fromText.laptopKemSha256.contentEquals(qr.laptopKemSha256) &&
+                fromText.pairingSecret.contentEquals(qr.pairingSecret) &&
+                fromText.copy(laptopX25519 = qr.laptopX25519, laptopKemSha256 = qr.laptopKemSha256,
+                    pairingSecret = qr.pairingSecret) == qr,
+            "qr_text decodes to qr",
+        )
         val name = decodePairInit(m1.str("payload").unhex()).phoneName
         val initiator = pairingInitiatorDeterministic(
             phone, qr, name, phoneParty.str("ephemeral_private").unhex(),
@@ -167,6 +179,42 @@ object VectorReplay {
             val payload = onewayOpen(phone, sender.str("static_public").unhex(), m.str("frame").unhex())
             c.bytes(payload, m.str("payload"), "${v.str("name")}: payload")
         }
+    }
+
+    /** BLE link layer through the bindings; the Rust runner counts checks here. */
+    private fun ble(root: JsonObject, json: String, c: Counter): Result {
+        var n = 0
+        for (v in root.getValue("fragmentation").jsonArray.map { it.jsonObject }) {
+            val name = v.str("name")
+            val seq = v.str("seq_start").toInt().toUShort()
+            val f = dev.nutus.core.BleFragmenter(v.str("att_mtu").toUInt()).apply { setNextSeq(seq) }
+            val frags = f.fragment(v.str("frame").unhex()).map { it.hex() }
+            val want = v.getValue("fragments").jsonArray.map { it.jsonPrimitive.content }
+            c.expect(frags == want, "ble: $name: fragments")
+            val r = dev.nutus.core.BleReassembler().apply { setNextSeq(seq) }
+            val out = want.mapNotNull { r.push(it.unhex()) }
+            c.expect(out.size == 1 && out[0].hex() == v.str("frame"), "ble: $name: reassembly")
+            n++
+        }
+        for (v in root.getValue("reassembly_errors").jsonArray.map { it.jsonObject }) {
+            val r = dev.nutus.core.BleReassembler()
+            val frags = v.getValue("fragments").jsonArray.map { it.jsonPrimitive.content.unhex() }
+            frags.dropLast(1).forEach { r.push(it) }
+            c.expect(runCatching { r.push(frags.last()) }.isFailure, "ble: ${v.str("name")}: must fail")
+            n++
+        }
+        for (v in root.getValue("adv_tags").jsonArray.map { it.jsonObject }) {
+            val tag = dev.nutus.core.bleAdvTag(v.str("adv_key").unhex(), v.str("unix_time").toULong())
+            c.bytes(tag, v.str("tag"), "ble: adv tag at ${v.str("unix_time")}")
+            n++
+        }
+        for (v in root.getValue("pairing_adv_tags").jsonArray.map { it.jsonObject }) {
+            c.bytes(dev.nutus.core.blePairingAdvTag(v.str("pairing_secret").unhex()), v.str("tag"), "ble: pairing tag")
+            n++
+        }
+        val rust = runVectorFile("ble.json", json).toInt()
+        c.expect(rust >= n, "ble.json: Rust runner count")
+        return Result("ble.json", n, c.n, rust)
     }
 
     private fun JsonObject.str(key: String): String = getValue(key).jsonPrimitive.content

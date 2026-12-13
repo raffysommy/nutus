@@ -11,6 +11,7 @@ phone exchange. Code follows it, not the other way round.
 | `vectors/handshake-pair.json` | Pairing: `Noise_IKpsk2` + ML-KEM-768 |
 | `vectors/handshake-session.json` | BLE session: `Noise_KKpsk2` + ML-KEM-768 |
 | `vectors/handshake-oneway.json` | ntfy request and response: `Noise_Kpsk0` + ML-KEM-768 |
+| `vectors/ble.json` | BLE link layer: fragmentation, reassembly errors, advertising tags (`ble.md`) |
 
 ## Changing a message
 
@@ -75,7 +76,7 @@ A checker must decode `cbor` to `value`, re-encode it to `cbor` (unless
 | `kind` | `pair`, `session` or `oneway` |
 | `protocol_name`, `prologue` | Noise parameters |
 | `initiator`, `responder` | `{device, static_private, static_public, kem_seed, kem_public_sha256, ephemeral_private?}`; `kem_seed` is the 64-byte FIPS 203 seed d ‖ z |
-| `pairing_secret`, `qr` | pairing only |
+| `pairing_secret`, `qr`, `qr_text` | pairing only; `qr_text` is the QR code's text, `NUTUS1:` ‖ base45(`qr`) |
 | `kem_encaps_rand` | the 32-byte FIPS 203 encapsulation randomness m |
 | `kem_ciphertext`, `kem_shared_secret`, `psk` | ML-KEM results and the Noise PSK |
 | `messages` | `{sender, payload, frame}`: handshake messages, then transport messages (pair and session) |
@@ -83,6 +84,16 @@ A checker must decode `cbor` to `value`, re-encode it to `cbor` (unless
 
 A checker plays one or both roles with the fixed ephemeral keys and KEM
 randomness and must produce every `frame` byte for byte.
+
+`ble.json`: `{format, description, fragmentation, reassembly_errors,
+adv_tags, pairing_adv_tags}`:
+
+| Field | Meaning |
+|---|---|
+| `fragmentation` | `{name, att_mtu, seq_start, frame, fragments}`: splitting `frame` from sequence `seq_start` gives `fragments`, which reassemble to `frame` |
+| `reassembly_errors` | `{name, fragments, error}`: a fresh reassembler accepts every fragment but the last, which fails with `bad-fragment` or `sequence` |
+| `adv_tags` | `{adv_key, unix_time, period, tag}` |
+| `pairing_adv_tags` | `{pairing_secret, tag}` |
 
 ## Who checks the vectors
 

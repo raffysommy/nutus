@@ -33,7 +33,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     sourceSets {
         // The debug app runs the protocol vectors on the device.
         getByName("debug").assets.directories.add(vectorsDir.path)
@@ -51,4 +54,7 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
     implementation(libs.activity.compose)
+    // QR scanning without Google Play Services; core pinned to the current release.
+    implementation(libs.zxing.embedded)
+    implementation(libs.zxing.core)
 }

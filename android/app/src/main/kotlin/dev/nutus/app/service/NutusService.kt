@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.nutus.app.service
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import dev.nutus.app.MainActivity
+import dev.nutus.app.R
+import dev.nutus.app.ble.Advertiser
+import dev.nutus.app.ble.GattServer
+import dev.nutus.app.keys.PhoneKeys
+import dev.nutus.app.keys.Vault
+import dev.nutus.core.bleAdvTag
+import dev.nutus.core.blePairingAdvTag
+import dev.nutus.core.link.LinkEvent
+import dev.nutus.core.link.PhoneLink
+import dev.nutus.core.parsePairingQrText
+import dev.nutus.core.proto.PairingQr
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Keeps the GATT server and the advertisement up while the phone holds
+ * pairings, and runs pairing when the user scans a code. A foreground
+ * service of type `connectedDevice`.
+ */
+class NutusService : Service() {
+    private lateinit var worker: ExecutorService
+    private lateinit var keys: PhoneKeys
+    private lateinit var gatt: GattServer
+    private lateinit var adv: Advertiser
+    private val phoneName: String by lazy {
+        Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
+    }
+
+    /** A pairing in progress (worker thread only). */
+    private class Pairing(val qr: PairingQr, val deadline: Long) {
+        var link: PhoneLink? = null
+        var connection: GattServer.Connection? = null
+    }
+
+    private var pairing: Pairing? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        startInForeground()
+        worker = Executors.newSingleThreadExecutor { Thread(it, "nutus-link") }
+        try {
+            keys = PhoneKeys(Vault(this))
+        } catch (e: Exception) {
+            Log.e(TAG, "cannot load keys", e)
+            Nutus.update { it.copy(error = "Cannot load this phone's keys: ${e.message}") }
+            stopSelf()
+            return
+        }
+        adv = Advertiser(this)
+        gatt = GattServer(this, worker, { pairing != null }, ::handlerFor)
+        if (!hasBluetoothPermissions()) {
+            Nutus.update { it.copy(error = "Bluetooth permissions are missing") }
+            stopSelf()
+            return
+        }
+        gatt.open()
+        Nutus.service = this
+        Nutus.update {
+            it.copy(running = true, error = null, laptops = keys.laptops, keystoreBacked = keys.keystoreBacked)
+        }
+        worker.execute { rotate() }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!::worker.isInitialized || worker.isShutdown) return START_NOT_STICKY
+        Log.i(TAG, "start command ${intent?.action}")
+        when (intent?.action) {
+            ACTION_ROTATE -> worker.execute { rotate() }
+            ACTION_PAIR -> intent.getStringExtra(EXTRA_QR)?.let { text -> worker.execute { startPairing(text) } }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        Nutus.service = null
+        Nutus.update { it.copy(running = false, connectedLaptop = null, pairing = null) }
+        if (::adv.isInitialized) adv.stop()
+        if (::gatt.isInitialized) gatt.close()
+        if (::worker.isInitialized) worker.shutdown()
+        super.onDestroy()
+    }
+
+    // --- Called by the UI -------------------------------------------------
+
+    fun decide(accept: Boolean) = worker.execute {
+        val p = pairing ?: return@execute
+        try {
+            p.link?.decide(accept)
+        } catch (e: Exception) {
+            endPairing("Pairing failed: ${e.message}")
+        }
+    }
+
+    fun cancelPairing() = worker.execute { endPairing(null) }
+
+    fun pairWithCode(text: String) = worker.execute { startPairing(text) }
+
+    fun forget(idHex: String) = worker.execute {
+        keys.removeLaptop(idHex)
+        Nutus.update { it.copy(laptops = keys.laptops) }
+        rotate()
+    }
+
+    // --- Worker thread ----------------------------------------------------
+
+    private fun startPairing(text: String) {
+        val qr = try {
+            parsePairingQrText(text)
+        } catch (e: Exception) {
+            Nutus.update { it.copy(error = "Not a nutus pairing code") }
+            return
+        }
+        pairing?.connection?.close()
+        Log.i(TAG, "pairing with ${qr.laptopName}")
+        pairing = Pairing(qr, SystemClock.elapsedRealtime() + PAIRING_WINDOW_MS)
+        Nutus.update { it.copy(pairing = PairingUi.Waiting(qr.laptopName), error = null) }
+        rotate()
+        // Give up after the window unless pairing got further.
+        val p = pairing
+        Executors.newSingleThreadScheduledExecutor().schedule(
+            { worker.execute { if (pairing === p && p?.link == null) endPairing("The laptop did not connect") } },
+            PAIRING_WINDOW_MS, TimeUnit.MILLISECONDS,
+        )
+    }
+
+    private fun endPairing(message: String?) {
+        pairing?.connection?.close()
+        pairing = null
+        Nutus.update { it.copy(pairing = null, error = message) }
+        rotate()
+    }
+
+    private fun handlerFor(c: GattServer.Connection): GattServer.Handler {
+        val link = PhoneLink(
+            identity = keys.identity,
+            phoneName = phoneName,
+            advKey = keys.advKey,
+            laptops = { keys.laptops },
+            send = c::send,
+            events = { onEvent(c, it) },
+        )
+        return object : GattServer.Handler {
+            override fun onSubscribed() {
+                val p = pairing ?: return
+                // The first laptop to subscribe within the window gets pair-1; a
+                // wrong one fails at pair-1 (it lacks the QR code's secret).
+                if (p.link != null || SystemClock.elapsedRealtime() > p.deadline) return
+                p.link = link
+                p.connection = c
+                link.startPairing(p.qr)
+            }
+
+            override fun onFrame(frame: ByteArray) = link.onFrame(frame)
+
+            override fun onClosed() {
+                val p = pairing
+                if (p != null && p.connection === c) {
+                    endPairing("The laptop disconnected during pairing")
+                }
+                Nutus.update { s ->
+                    if (s.connectedLaptop != null && link.current?.name == s.connectedLaptop) {
+                        s.copy(connectedLaptop = null)
+                    } else {
+                        s
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onEvent(c: GattServer.Connection, e: LinkEvent) {
+        when (e) {
+            is LinkEvent.SessionStarted -> {
+                Log.i(TAG, "session with ${e.laptop.name}")
+                Nutus.update { it.copy(connectedLaptop = e.laptop.name, sessionSince = System.currentTimeMillis()) }
+            }
+            is LinkEvent.Pinged -> Nutus.update { it.copy(lastPing = System.currentTimeMillis()) }
+            is LinkEvent.ConfirmPairing ->
+                Nutus.update { it.copy(pairing = PairingUi.Confirm(e.laptopName, e.fingerprint)) }
+            is LinkEvent.Paired -> {
+                keys.addLaptop(e.laptop)
+                pairing = null
+                Nutus.update {
+                    it.copy(pairing = null, laptops = keys.laptops, error = null, notice = "Paired with ${e.laptop.name}")
+                }
+                rotate()
+            }
+            is LinkEvent.PairingFailed -> {
+                endPairing("Pairing failed: ${e.reason}")
+                c.close()
+            }
+        }
+    }
+
+    /** Advertises the right tag now and schedules the next rotation. */
+    private fun rotate() {
+        val p = pairing
+        val now = System.currentTimeMillis() / 1000
+        when {
+            p != null -> adv.advertise(blePairingAdvTag(p.qr.pairingSecret), fast = true)
+            keys.laptops.isNotEmpty() -> adv.advertise(bleAdvTag(keys.advKey, now.toULong()), fast = false)
+            else -> adv.stop()
+        }
+        scheduleRotation(now)
+    }
+
+    private fun scheduleRotation(now: Long) {
+        val next = (now / PERIOD + 1) * PERIOD
+        val delayMs = (next - now) * 1000 + 1000
+        val am = getSystemService(AlarmManager::class.java)
+        val pi = PendingIntent.getBroadcast(
+            this, 0, Intent(this, RotateReceiver::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        // Inexact but allowed in Doze; the laptop accepts the neighbouring periods.
+        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pi)
+    }
+
+    private fun hasBluetoothPermissions(): Boolean =
+        listOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE)
+            .all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    private fun startInForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, getString(R.string.channel_link), NotificationManager.IMPORTANCE_LOW),
+        )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.notification_text))
+            .setContentIntent(open)
+            .setOngoing(true)
+            .build()
+        startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+    }
+
+    /** Rotates the advertising tag (alarm). */
+    class RotateReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            Nutus.service?.let { context.startService(Intent(context, NutusService::class.java).setAction(ACTION_ROTATE)) }
+        }
+    }
+
+    /** Starts the service at boot when the phone holds pairings. */
+    class BootReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                start(context)
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "NutusService"
+        private const val CHANNEL = "link"
+        private const val NOTIFICATION_ID = 1
+        private const val PERIOD = 900L
+        private const val PAIRING_WINDOW_MS = 120_000L
+        const val ACTION_ROTATE = "dev.nutus.app.ROTATE"
+        const val ACTION_PAIR = "dev.nutus.app.PAIR"
+        const val EXTRA_QR = "qr"
+
+        fun start(context: Context) {
+            context.startForegroundService(Intent(context, NutusService::class.java))
+        }
+
+        fun pair(context: Context, qrText: String) {
+            context.startForegroundService(
+                Intent(context, NutusService::class.java).setAction(ACTION_PAIR).putExtra(EXTRA_QR, qrText),
+            )
+        }
+    }
+}

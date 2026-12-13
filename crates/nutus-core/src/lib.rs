@@ -8,6 +8,8 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!("nutus_core");
 
+pub mod base45;
+pub mod ble;
 pub mod hybrid;
 pub mod msg;
 #[cfg(feature = "test-vectors")]

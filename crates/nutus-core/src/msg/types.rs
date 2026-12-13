@@ -10,6 +10,8 @@ use crate::hexser;
 pub const PROTOCOL_VERSION: u64 = 1;
 /// Size of envelope ids, key ids and account ids.
 pub const ID_LEN: usize = 16;
+/// Length of the BLE advertising key and of the pairing key.
+pub const LINK_KEY_LEN: usize = 32;
 
 /// Defines an open text enumeration: known values get a variant, anything
 /// else round-trips through `Other`, so newer peers can add values without
@@ -161,6 +163,8 @@ pub enum Message {
     Ping,
     /// 4, empty body
     Pong,
+    /// 5
+    PairConfirm(PairConfirm),
     /// 16
     ListKeys(ListKeys),
     /// 17
@@ -188,6 +192,7 @@ impl Message {
             Self::HelloAck(_) => 2,
             Self::Ping => 3,
             Self::Pong => 4,
+            Self::PairConfirm(_) => 5,
             Self::ListKeys(_) => 16,
             Self::Keys(_) => 17,
             Self::SignRequest(_) => 18,
@@ -216,6 +221,31 @@ pub struct HelloAck {
     pub version: u64,
     pub name: String,
     pub capabilities: Vec<String>,
+}
+
+/// PairConfirm: `{0: accepted, ? 1: adv-key}`. Sent by each side over the
+/// new session once its user has accepted or rejected the pairing; a pairing
+/// is stored only when both sides accepted. The phone's acceptance carries
+/// its 32-byte BLE advertising key (protocol/ble.md); the laptop's has none.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PairConfirm {
+    pub accepted: bool,
+    #[serde(
+        default,
+        with = "crate::hexser::opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub adv_key: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for PairConfirm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairConfirm")
+            .field("accepted", &self.accepted)
+            .field("adv_key", &self.adv_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// ListKeys: `{? 0: purpose}`.

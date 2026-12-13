@@ -21,6 +21,7 @@ nutus-core = { workspace = true, features = ["uniffi"] }
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 uniffi.workspace = true
+zeroize.workspace = true
 
 [[bin]]
 name = "uniffi-bindgen"

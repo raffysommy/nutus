@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 
+use crate::ble;
 use crate::hybrid::kem::{self, ENCAPS_RAND_LEN, SEED_LEN};
 use crate::hybrid::payload::{
     PAIRING_QR_VERSION, PairInitPayload, PairRespPayload, PairingQr, SessionInitPayload,
@@ -93,6 +94,9 @@ pub struct HandshakeVector {
     pub pairing_secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qr: Option<String>,
+    /// Pairing only: the QR code's text (`NUTUS1:` ‖ base45(qr)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qr_text: Option<String>,
     /// Randomness for ML-KEM encapsulation, and its results.
     pub kem_encaps_rand: String,
     pub kem_ciphertext: String,
@@ -226,6 +230,36 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
         ),
         ("ping", env("ping", Message::Ping)),
         ("pong", env("ping", Message::Pong)),
+        (
+            "pair-confirm",
+            env(
+                "pair-confirm",
+                Message::PairConfirm(PairConfirm {
+                    accepted: true,
+                    adv_key: Some(fixed_bytes("adv-key", LINK_KEY_LEN)),
+                }),
+            ),
+        ),
+        (
+            "pair-confirm-laptop",
+            env(
+                "pair-confirm-laptop",
+                Message::PairConfirm(PairConfirm {
+                    accepted: true,
+                    adv_key: None,
+                }),
+            ),
+        ),
+        (
+            "pair-confirm-rejected",
+            env(
+                "pair-confirm-rejected",
+                Message::PairConfirm(PairConfirm {
+                    accepted: false,
+                    adv_key: None,
+                }),
+            ),
+        ),
         (
             "list-keys/all",
             env(
@@ -878,7 +912,8 @@ fn party_identity(device: &str) -> StaticIdentity {
 fn party(device: &str, id: &StaticIdentity, ephemeral: Option<&[u8; 32]>) -> Party {
     Party {
         device: device.to_owned(),
-        static_private: hex::encode(id.x25519_private()),
+        // Vector identities are always software keys.
+        static_private: id.x25519_private().map(hex::encode).unwrap_or_default(),
         static_public: hex::encode(id.x25519_public()),
         kem_seed: hex::encode(id.kem().seed()),
         kem_public_sha256: hex::encode(pair::kem_key_hash(id.kem().public_key())),
@@ -923,6 +958,7 @@ fn pair_resp_payload(laptop: &StaticIdentity) -> PairRespPayload {
         laptop_kem_public: laptop.kem().public_key().to_vec(),
         laptop_name: "laptop-x".into(),
         pairing_id: id("pairing-id"),
+        pairing_key: fixed_bytes("pairing-key", LINK_KEY_LEN),
     }
 }
 
@@ -1023,6 +1059,7 @@ pub fn generate_pair() -> Result<HandshakeFile> {
             responder: party("laptop", &laptop, Some(&e_laptop)),
             pairing_secret: Some(hex::encode(secret)),
             qr: Some(hex::encode(qr.encode().map_err(|e| fail(n, e))?)),
+            qr_text: Some(qr.to_text().map_err(|e| fail(n, e))?),
             kem_encaps_rand: hex::encode(kem_rand),
             kem_ciphertext: hex::encode(&ct),
             kem_shared_secret: hex::encode(ss.as_ref()),
@@ -1085,6 +1122,7 @@ pub fn generate_session() -> Result<HandshakeFile> {
             responder: party("phone", &phone, Some(&e_phone)),
             pairing_secret: None,
             qr: None,
+            qr_text: None,
             kem_encaps_rand: hex::encode(kem_rand),
             kem_ciphertext: hex::encode(&ct),
             kem_shared_secret: hex::encode(ss.as_ref()),
@@ -1146,6 +1184,7 @@ pub fn generate_oneway() -> Result<HandshakeFile> {
             responder: party(receiver_dev, receiver, None),
             pairing_secret: None,
             qr: None,
+            qr_text: None,
             kem_encaps_rand: hex::encode(kem_rand),
             kem_ciphertext: hex::encode(&ct),
             kem_shared_secret: hex::encode(ss.as_ref()),
@@ -1267,6 +1306,16 @@ fn check_pair(v: &HandshakeVector) -> Result<()> {
     {
         return Err(fail(n, "QR content does not match the laptop"));
     }
+    let text = v.qr_text.as_deref().unwrap_or("");
+    if PairingQr::from_text(text).map_err(|e| fail(n, e))? != qr {
+        return Err(fail(n, "qr_text does not decode to qr"));
+    }
+    expect_eq(
+        n,
+        "qr_text",
+        qr.to_text().map_err(|e| fail(n, e))?.as_bytes(),
+        &hex::encode(text),
+    )?;
     let m1 = message(v, 0, "initiator")?;
     let m2 = message(v, 1, "responder")?;
     let init_payload =
@@ -1394,6 +1443,233 @@ fn check_oneway(v: &HandshakeVector) -> Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// BLE link layer
+
+/// `protocol/vectors/ble.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BleFile {
+    pub format: u32,
+    pub description: String,
+    pub fragmentation: Vec<FragVector>,
+    pub reassembly_errors: Vec<FragErrorVector>,
+    pub adv_tags: Vec<AdvTagVector>,
+    pub pairing_adv_tags: Vec<PairingAdvTagVector>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PairingAdvTagVector {
+    pub pairing_secret: String,
+    pub tag: String,
+}
+
+/// A frame split for one ATT MTU, starting at sequence number `seq_start`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FragVector {
+    pub name: String,
+    pub att_mtu: u64,
+    pub seq_start: u16,
+    pub frame: String,
+    pub fragments: Vec<String>,
+}
+
+/// Fragments fed to a fresh reassembler (expecting sequence 0): every one
+/// but the last is accepted, the last fails with `error`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FragErrorVector {
+    pub name: String,
+    pub fragments: Vec<String>,
+    /// `bad-fragment` or `sequence`. (Frames over the limit are covered by
+    /// unit tests: their vector would be 130 KB.)
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AdvTagVector {
+    pub adv_key: String,
+    pub unix_time: u64,
+    pub period: u64,
+    pub tag: String,
+}
+
+fn ble_error_code(e: &ble::BleError) -> &'static str {
+    match e {
+        ble::BleError::BadFragment { .. } => "bad-fragment",
+        ble::BleError::Sequence { .. } => "sequence",
+        ble::BleError::TooLong { .. } => "too-long",
+        ble::BleError::BadMtu { .. } => "bad-mtu",
+        ble::BleError::BadKey => "bad-key",
+    }
+}
+
+fn split(name: &str, mtu: usize, seq_start: u16, frame: &[u8]) -> Result<FragVector> {
+    let mut f = ble::Fragmenter::new(mtu).map_err(|e| fail(name, e))?;
+    f.set_next_seq(seq_start);
+    let frags = f.fragment(frame).map_err(|e| fail(name, e))?;
+    Ok(FragVector {
+        name: name.into(),
+        att_mtu: mtu as u64,
+        seq_start,
+        frame: hex::encode(frame),
+        fragments: frags.iter().map(hex::encode).collect(),
+    })
+}
+
+/// Builds `ble.json`.
+pub fn generate_ble() -> Result<BleFile> {
+    let small = fixed_bytes("ble/frame-small", 17);
+    let medium = fixed_bytes("ble/frame-medium", 600);
+    let mut fragmentation = vec![
+        split("one fragment at the minimum MTU", 23, 0, &small)?,
+        split("minimum MTU", 23, 0, &medium[..60])?,
+        split("sequence wraps", 23, u16::MAX - 1, &medium[..60])?,
+        split("MTU 185", 185, 7, &medium)?,
+        split("MTU 517", 517, 0, &medium)?,
+    ];
+    // A pair-2-sized frame at the usual Android MTU.
+    fragmentation.push(split(
+        "pair-2 size at MTU 517",
+        517,
+        3,
+        &fixed_bytes("ble/frame-large", 1 + 1088 + 1280),
+    )?);
+
+    let mut f = ble::Fragmenter::new(23).map_err(|e| fail("ble", e))?;
+    let three = f.fragment(&medium[..40]).map_err(|e| fail("ble", e))?;
+    let hexes = |v: &[Vec<u8>]| v.iter().map(hex::encode).collect::<Vec<_>>();
+    let reassembly_errors = vec![
+        FragErrorVector {
+            name: "lost fragment".into(),
+            fragments: hexes(&[three[0].clone(), three[2].clone()]),
+            error: "sequence".into(),
+        },
+        FragErrorVector {
+            name: "starts at sequence 1".into(),
+            fragments: hexes(&[three[1].clone()]),
+            error: "sequence".into(),
+        },
+        FragErrorVector {
+            name: "continuation without a first fragment".into(),
+            fragments: vec!["000000aa".into()],
+            error: "bad-fragment".into(),
+        },
+        FragErrorVector {
+            name: "first fragment inside a frame".into(),
+            fragments: vec!["010000aa".into(), "010001bb".into()],
+            error: "bad-fragment".into(),
+        },
+        FragErrorVector {
+            name: "reserved flag".into(),
+            fragments: vec!["070000aa".into()],
+            error: "bad-fragment".into(),
+        },
+        FragErrorVector {
+            name: "no data".into(),
+            fragments: vec!["030000".into()],
+            error: "bad-fragment".into(),
+        },
+        FragErrorVector {
+            name: "too short".into(),
+            fragments: vec!["0300".into()],
+            error: "bad-fragment".into(),
+        },
+    ];
+
+    let key = fixed_bytes("ble/adv-key", LINK_KEY_LEN);
+    let mut adv_tags = Vec::new();
+    for t in [0, 899, 900, 1_765_584_000, 1_765_584_899] {
+        let period = ble::adv_period(t);
+        adv_tags.push(AdvTagVector {
+            adv_key: hex::encode(&key),
+            unix_time: t,
+            period,
+            tag: hex::encode(ble::adv_tag(&key, period).map_err(|e| fail("ble", e))?),
+        });
+    }
+    let pairing_adv_tags = (0..2)
+        .map(|i| {
+            let secret = fixed_bytes(&format!("ble/pairing-secret/{i}"), 32);
+            PairingAdvTagVector {
+                tag: hex::encode(ble::pairing_adv_tag(&secret)),
+                pairing_secret: hex::encode(secret),
+            }
+        })
+        .collect();
+    Ok(BleFile {
+        format: 1,
+        description: "BLE link layer (protocol/ble.md): fragmentation of frames into ATT \
+                      values, reassembly errors, advertising tags."
+            .into(),
+        fragmentation,
+        reassembly_errors,
+        adv_tags,
+        pairing_adv_tags,
+    })
+}
+
+/// Checks `ble.json`; returns the number of checks.
+pub fn check_ble_json(json: &str) -> Result<usize> {
+    let n = "ble.json";
+    let file: BleFile = serde_json::from_str(json).map_err(|e| fail(n, e))?;
+    let mut checks = 0;
+    for v in &file.fragmentation {
+        let name = v.name.as_str();
+        let mtu = usize::try_from(v.att_mtu).map_err(|e| fail(name, e))?;
+        let frame = unhex(name, "frame", &v.frame)?;
+        let mine = split(name, mtu, v.seq_start, &frame)?;
+        if mine.fragments != v.fragments {
+            return Err(fail(name, "fragments differ"));
+        }
+        let mut r = ble::Reassembler::new();
+        r.set_next_seq(v.seq_start);
+        let mut out = None;
+        for (i, x) in v.fragments.iter().enumerate() {
+            let got = r
+                .push(&unhex(name, "fragment", x)?)
+                .map_err(|e| fail(name, e))?;
+            if got.is_some() != (i + 1 == v.fragments.len()) {
+                return Err(fail(name, "frame completed at the wrong fragment"));
+            }
+            out = got;
+        }
+        if out.as_deref() != Some(frame.as_slice()) {
+            return Err(fail(name, "reassembled frame differs"));
+        }
+        checks += 2;
+    }
+    for v in &file.reassembly_errors {
+        let name = v.name.as_str();
+        let mut r = ble::Reassembler::new();
+        let (last, init) = v
+            .fragments
+            .split_last()
+            .ok_or_else(|| fail(name, "no fragments"))?;
+        for x in init {
+            r.push(&unhex(name, "fragment", x)?)
+                .map_err(|e| fail(name, e))?;
+        }
+        match r.push(&unhex(name, "fragment", last)?) {
+            Err(e) if ble_error_code(&e) == v.error => checks += 1,
+            other => return Err(fail(name, format!("expected {}, got {other:?}", v.error))),
+        }
+    }
+    for v in &file.adv_tags {
+        let key = unhex(n, "adv_key", &v.adv_key)?;
+        if ble::adv_period(v.unix_time) != v.period {
+            return Err(fail(n, format!("period of {}", v.unix_time)));
+        }
+        let tag = ble::adv_tag(&key, v.period).map_err(|e| fail(n, e))?;
+        expect_eq(n, "adv tag", &tag, &v.tag)?;
+        checks += 1;
+    }
+    for v in &file.pairing_adv_tags {
+        let secret = unhex(n, "pairing_secret", &v.pairing_secret)?;
+        expect_eq(n, "pairing adv tag", &ble::pairing_adv_tag(&secret), &v.tag)?;
+        checks += 1;
+    }
+    Ok(checks)
+}
+
 /// Every vector file: (file name, generated JSON).
 pub fn generate_all() -> Result<Vec<(&'static str, String)>> {
     fn pretty<T: Serialize>(t: &T) -> Result<String> {
@@ -1406,6 +1682,7 @@ pub fn generate_all() -> Result<Vec<(&'static str, String)>> {
         ("handshake-pair.json", pretty(&generate_pair()?)?),
         ("handshake-session.json", pretty(&generate_session()?)?),
         ("handshake-oneway.json", pretty(&generate_oneway()?)?),
+        ("ble.json", pretty(&generate_ble()?)?),
     ])
 }
 
@@ -1413,6 +1690,8 @@ pub fn generate_all() -> Result<Vec<(&'static str, String)>> {
 pub fn check_file(name: &str, json: &str) -> Result<usize> {
     if name == "cbor.json" {
         check_cbor_json(json)
+    } else if name == "ble.json" {
+        check_ble_json(json)
     } else {
         check_handshake_json(json)
     }

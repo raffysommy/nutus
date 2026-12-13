@@ -3,6 +3,9 @@
 //! protocol above them is identical on each. The daemon tries BLE first and
 //! falls back to ntfy.
 
+#[cfg(target_os = "linux")]
+pub mod agent;
+pub mod ble;
 pub mod loopback;
 
 use async_trait::async_trait;

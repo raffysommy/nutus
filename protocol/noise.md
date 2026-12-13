@@ -35,7 +35,7 @@ pairing secret.
 pair-1  phone → laptop   -> e, es, s, ss       payload: pair-init {kem-alg, phone ML-KEM pk, phone name}
         laptop: ct, ss = ML-KEM.Encaps(phone ML-KEM pk)
         psk = HKDF-SHA256(salt = pairing secret, ikm = ss, info = "nutus/1/pair-psk"), 32 bytes
-pair-2  laptop → phone   ct ‖ <- e, ee, se, psk   payload: pair-resp {laptop ML-KEM pk, laptop name, pairing id}
+pair-2  laptop → phone   ct ‖ <- e, ee, se, psk   payload: pair-resp {laptop ML-KEM pk, laptop name, pairing id, pairing key}
         phone: ss = ML-KEM.Decaps(ct); same psk; checks SHA-256(laptop ML-KEM pk) against the QR code
 ```
 
@@ -49,6 +49,16 @@ pair-2  laptop → phone   ct ‖ <- e, ee, se, psk   payload: pair-resp {laptop
 - The QR code holds only the hash of the laptop's ML-KEM key because the
   1184-byte key would make the code hard to scan; the full key arrives
   encrypted in pair-2.
+- The QR code's text is `NUTUS1:` followed by the `pairing-qr` CBOR in
+  base45 (RFC 9285), so the code uses QR alphanumeric mode.
+- The pairing key (32 random bytes from the laptop) is a secret shared by
+  this pairing; later phases derive per-pairing keys (ntfy topics) from it.
+  It travels in pair-2, which depends on the ML-KEM secret.
+- After pair-2 both sides hold a transport session. Each shows the other's
+  name and asks its user; each then sends `PairConfirm` (`nutus.cddl`). The
+  pairing is stored only when both sent `accepted: true`. The phone's
+  acceptance carries its BLE advertising key (`ble.md`), so that secret is
+  never protected by X25519 alone.
 
 ## BLE sessions: `Noise_KKpsk2_25519_ChaChaPoly_BLAKE2s`
 
@@ -60,12 +70,16 @@ session-1  laptop → phone   -> e, es, ss        payload: session-init {kem-alg
 session-2  phone → laptop   <- e, ee, se, psk   payload: empty
 ```
 
-Then transport frames. Nonces give ordering and replay protection. Rekeying
-(every 2^16 messages or 1 hour) arrives with Phase 1.
+Then transport frames. Nonces give ordering and replay protection.
+
+Rekeying is a new KK handshake on the same link (every hour or 2^16 frames;
+`ble.md`), not Noise's in-place rekey: both sides need no shared message
+count, and every period gets a fresh ML-KEM secret and fresh ephemerals.
 
 KK needs the responder to know which laptop is connecting. A phone paired
 with several laptops tries each pinned laptop key on session-1 until one
-decrypts (Phase 1).
+decrypts; a failed attempt costs one X25519 operation and one ML-KEM
+decapsulation.
 
 ## ntfy messages: `Noise_Kpsk0_25519_ChaChaPoly_BLAKE2s`
 
@@ -82,6 +96,12 @@ Replay protection is in the envelope: random 16-byte `id`, `ts` within
 request's id and is accepted once.
 
 ## Implementation notes
+
+- The phone's static X25519 key is a Keystore key that never leaves the
+  TEE. nutus-core reaches it through `StaticDh`: snow is given a random
+  per-identity marker as the "private key", and a resolver routes DH with
+  that marker to the Keystore. Only the static key's DH (es/ss/se as the
+  pattern requires) goes to the Keystore; ephemerals stay in software.
 
 - `snow` 0.10 with PSKs set mid-handshake (`set_psk`) for psk2.
 - `libcrux-ml-kem` 0.0.13: seeded key generation and encapsulation. Received

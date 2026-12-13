@@ -13,7 +13,7 @@ use snow::HandshakeState;
 use super::frame::{self, FrameType};
 use super::kem::{self, KEM_ALG_MLKEM768};
 use super::payload::SessionInitPayload;
-use super::{HybridError, PeerKeys, Rand, StaticIdentity, TransportSession, params, read, write};
+use super::{HybridError, PeerKeys, Rand, StaticIdentity, TransportSession, read, write};
 
 /// Noise protocol name.
 pub const PATTERN: &str = "Noise_KKpsk2_25519_ChaChaPoly_BLAKE2s";
@@ -53,9 +53,8 @@ impl SessionInitiator {
         rand: Rand<'_>,
     ) -> Result<(Self, Vec<u8>), HybridError> {
         let (ct, ss) = kem::encapsulate(&peer.kem_public, rand.kem_encaps()?)?;
-        let mut hs = rand
-            .builder(snow::Builder::new(params(PATTERN)?))
-            .local_private_key(local.x25519_private())?
+        let mut hs = local
+            .builder(PATTERN, rand)?
             .remote_public_key(&peer.x25519)?
             .prologue(PROLOGUE)?
             .psk(2, &ss)?
@@ -112,9 +111,8 @@ impl SessionResponder {
         rand: Rand<'_>,
     ) -> Result<(Vec<u8>, TransportSession), HybridError> {
         let msg = frame::expect(session1, FrameType::Session1)?;
-        let mut hs = rand
-            .builder(snow::Builder::new(params(PATTERN)?))
-            .local_private_key(local.x25519_private())?
+        let mut hs = local
+            .builder(PATTERN, rand)?
             .remote_public_key(&peer.x25519)?
             .prologue(PROLOGUE)?
             .build_responder()?;

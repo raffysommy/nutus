@@ -2,4 +2,31 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="app_name">nutus</string>
+    <string name="channel_link">Laptop link</string>
+    <string name="notification_text">Ready for paired laptops over Bluetooth</string>
+    <string name="need_permissions">nutus needs Bluetooth access to talk to your laptops, and notifications for its status.</string>
+    <string name="grant">Grant</string>
+    <string name="need_battery">Allow nutus to run in the background, so laptops reach it while the screen is off.</string>
+    <string name="allow">Allow</string>
+    <string name="status_stopped">Not running</string>
+    <string name="status_connected">Connected to %1$s</string>
+    <string name="status_unpaired">No laptop paired yet</string>
+    <string name="status_waiting">Waiting for a paired laptop</string>
+    <string name="last_ping">Last contact: %1$s</string>
+    <string name="software_identity">This Android version has no Keystore X25519: the identity key is sealed by the Keystore instead.</string>
+    <string name="pair_laptop">Pair a laptop</string>
+    <string name="scan_prompt">Scan the code shown by `nutus pair`</string>
+    <string name="pairing_waiting">Waiting for %1$s to connect…</string>
+    <string name="cancel">Cancel</string>
+    <string name="paired_laptops">Paired laptops</string>
+    <string name="none">None</string>
+    <string name="key_fingerprint">Key %1$s</string>
+    <string name="paired_on">Paired %1$s</string>
+    <string name="forget">Forget</string>
+    <string name="forget_title">Forget %1$s?</string>
+    <string name="forget_text">The laptop will no longer reach this phone. Run `nutus unpair` on the laptop and remove the Bluetooth device in the system settings too.</string>
+    <string name="confirm_title">Pair with this laptop?</string>
+    <string name="confirm_text">%1$s\n\nLaptop key %2$s\n\nAccept only if you just scanned the code on that laptop. If a Bluetooth pairing request appears, check that the numbers match.</string>
+    <string name="pair">Pair</string>
+    <string name="reject">Reject</string>
 </resources>

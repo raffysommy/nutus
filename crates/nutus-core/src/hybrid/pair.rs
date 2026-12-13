@@ -18,7 +18,7 @@ use super::frame::{self, FrameType};
 use super::kem::{self, KEM_ALG_MLKEM768};
 use super::payload::{PAIRING_SECRET_LEN, PairInitPayload, PairRespPayload, PairingQr};
 use super::{
-    HybridError, PeerKeys, Rand, StaticIdentity, TransportSession, X25519_LEN, params, read, write,
+    HybridError, PeerKeys, Rand, StaticIdentity, TransportSession, X25519_LEN, read, write,
 };
 
 /// Noise protocol name.
@@ -111,10 +111,8 @@ impl PairInitiator {
         phone_name: &str,
         rand: Rand<'_>,
     ) -> Result<(Self, Vec<u8>), HybridError> {
-        let p = params(PATTERN)?;
-        let mut hs = rand
-            .builder(snow::Builder::new(p))
-            .local_private_key(phone.x25519_private())?
+        let mut hs = phone
+            .builder(PATTERN, rand)?
             .remote_public_key(&qr.laptop_x25519)?
             .prologue(PROLOGUE)?
             .build_initiator()?;
@@ -211,9 +209,8 @@ impl PairResponder {
         pairing_secret: &[u8; PAIRING_SECRET_LEN],
         rand: Rand<'_>,
     ) -> Result<Self, HybridError> {
-        let hs = rand
-            .builder(snow::Builder::new(params(PATTERN)?))
-            .local_private_key(laptop.x25519_private())?
+        let hs = laptop
+            .builder(PATTERN, rand)?
             .prologue(PROLOGUE)?
             .build_responder()?;
         Ok(Self {
