@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.nutus.app.ble
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.content.Context
+import android.os.ParcelUuid
+import android.util.Log
+import dev.nutus.core.bleUuids
+
+/**
+ * Connectable advertisement carrying only service data: the service UUID and
+ * an 8-byte tag (`protocol/ble.md`, "Advertising"). No name, no UUID list.
+ */
+@SuppressLint("MissingPermission") // Started only with BLUETOOTH_ADVERTISE granted.
+class Advertiser(context: Context) {
+    private val manager = context.getSystemService(BluetoothManager::class.java)
+    private val service = ParcelUuid.fromString(bleUuids().service)
+    private var current: ByteArray? = null
+    private var fast = false
+
+    private val callback = object : AdvertiseCallback() {
+        override fun onStartFailure(errorCode: Int) {
+            Log.w(TAG, "advertising failed: $errorCode")
+            current = null
+        }
+    }
+
+    /** Advertises `tag`; `fast` while pairing (shorter interval). */
+    @Synchronized
+    fun advertise(tag: ByteArray, fast: Boolean) {
+        if (current?.contentEquals(tag) == true && this.fast == fast) return
+        stop()
+        val adv = manager.adapter?.bluetoothLeAdvertiser ?: return
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(
+                if (fast) AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY else AdvertiseSettings.ADVERTISE_MODE_BALANCED,
+            )
+            .setConnectable(true)
+            .setTimeout(0)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .build()
+        val data = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .setIncludeTxPowerLevel(false)
+            .addServiceData(service, tag)
+            .build()
+        adv.startAdvertising(settings, data, callback)
+        current = tag.copyOf()
+        this.fast = fast
+    }
+
+    @Synchronized
+    fun stop() {
+        if (current == null) return
+        runCatching { manager.adapter?.bluetoothLeAdvertiser?.stopAdvertising(callback) }
+        current = null
+    }
+
+    private companion object {
+        const val TAG = "NutusAdv"
+    }
+}

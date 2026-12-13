@@ -526,3 +526,130 @@ fn lock<T>(m: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, NutusError> {
     m.lock()
         .map_err(|_| NutusError::State("lock poisoned".into()))
 }
+
+#[cfg(feature = "test-vectors")]
+mod test_laptop {
+    //! The laptop's roles, for JVM and device tests of the phone's protocol
+    //! engine. Debug builds only.
+
+    use super::*;
+    use nutus_core::hybrid::payload::PairRespPayload;
+
+    #[derive(Debug, Default)]
+    struct State {
+        responder: Option<pair::PairResponder>,
+        initiator: Option<session::SessionInitiator>,
+        session: Option<TransportSession>,
+        phone: Option<PeerKeys>,
+    }
+
+    /// Software X25519, to stand in for the Keystore in tests.
+    #[uniffi::export]
+    pub fn x25519_dh_for_test(private: Vec<u8>, peer: Vec<u8>) -> Result<Vec<u8>, KeystoreError> {
+        let fail = |e: String| KeystoreError::Failed { reason: e };
+        let sk = array("private", &private).map_err(|e| fail(e.to_string()))?;
+        let pk = array("peer", &peer).map_err(|e| fail(e.to_string()))?;
+        Ok(hybrid::x25519_dh(&sk, &pk)
+            .map_err(|e| fail(e.to_string()))?
+            .to_vec())
+    }
+
+    /// A laptop in a test: shows a QR code, answers pairing, starts sessions.
+    #[derive(Debug, uniffi::Object)]
+    pub struct TestLaptop {
+        identity: StaticIdentity,
+        secret: [u8; 32],
+        state: Mutex<State>,
+    }
+
+    #[uniffi::export]
+    impl TestLaptop {
+        #[uniffi::constructor]
+        pub fn new() -> Result<Arc<Self>, NutusError> {
+            let mut secret = [0u8; 32];
+            secret.copy_from_slice(&generate_kem_seed()?[..32]);
+            Ok(Arc::new(Self {
+                identity: StaticIdentity::generate()?,
+                secret,
+                state: Mutex::new(State::default()),
+            }))
+        }
+
+        pub fn qr_text(&self) -> Result<String, NutusError> {
+            Ok(pair::make_qr(
+                &self.identity,
+                &self.secret,
+                "test-laptop",
+                "https://ntfy.sh",
+            )
+            .to_text()?)
+        }
+
+        pub fn peer(&self) -> Peer {
+            Peer::from_core(&self.identity.peer_keys())
+        }
+
+        pub fn pairing_adv_tag(&self) -> Vec<u8> {
+            nutus_core::ble::pairing_adv_tag(&self.secret).to_vec()
+        }
+
+        /// Answers pair-1 with pair-2; the pairing session becomes current.
+        pub fn answer_pair1(&self, frame: Vec<u8>) -> Result<Vec<u8>, NutusError> {
+            let mut st = lock(&self.state)?;
+            let mut r = pair::PairResponder::new(&self.identity, &self.secret)?;
+            let phone = r.read_init(&frame)?;
+            let payload = PairRespPayload {
+                laptop_kem_public: self.identity.kem().public_key().to_vec(),
+                laptop_name: "test-laptop".into(),
+                pairing_id: vec![7; msg::ID_LEN],
+                pairing_key: vec![8; msg::LINK_KEY_LEN],
+            };
+            let (f2, s) = r.finish(&phone, &payload)?;
+            st.phone = Some(phone.peer);
+            st.session = Some(s);
+            st.responder = None;
+            Ok(f2)
+        }
+
+        /// Starts a KK session (or a rekey) with the paired phone: session-1.
+        pub fn start_session(&self) -> Result<Vec<u8>, NutusError> {
+            let mut st = lock(&self.state)?;
+            let phone = st
+                .phone
+                .clone()
+                .ok_or_else(|| NutusError::State("not paired".into()))?;
+            let (i, f) = session::SessionInitiator::start(&self.identity, &phone)?;
+            st.initiator = Some(i);
+            Ok(f)
+        }
+
+        /// Completes the session with session-2.
+        pub fn finish_session(&self, frame: Vec<u8>) -> Result<(), NutusError> {
+            let mut st = lock(&self.state)?;
+            let i = st
+                .initiator
+                .take()
+                .ok_or_else(|| NutusError::State("no session started".into()))?;
+            st.session = Some(i.finish(&frame)?);
+            Ok(())
+        }
+
+        pub fn encrypt(&self, envelope: Envelope) -> Result<Vec<u8>, NutusError> {
+            let mut st = lock(&self.state)?;
+            let s = st
+                .session
+                .as_mut()
+                .ok_or_else(|| NutusError::State("no session".into()))?;
+            Ok(s.encrypt(&msg::encode_envelope(&envelope)?)?)
+        }
+
+        pub fn decrypt(&self, frame: Vec<u8>) -> Result<Envelope, NutusError> {
+            let mut st = lock(&self.state)?;
+            let s = st
+                .session
+                .as_mut()
+                .ok_or_else(|| NutusError::State("no session".into()))?;
+            Ok(msg::decode_envelope(&s.decrypt(&frame)?)?)
+        }
+    }
+}
