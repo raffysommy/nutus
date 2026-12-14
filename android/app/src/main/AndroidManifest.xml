@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- ntfy fallback: responses are published to the pairing's ntfy server. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Approval prompts: over the lock screen, then a biometric or the device credential. -->
@@ -46,6 +48,14 @@
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
             tools:remove="android:screenOrientation" />
 
+        <!-- UnifiedPush: endpoints and ntfy requests from the distributor (protocol/ntfy.md). -->
+        <service
+            android:name=".push.NutusPushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
         <service
             android:name=".service.NutusService"
             android:exported="false"

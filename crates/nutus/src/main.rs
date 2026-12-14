@@ -53,7 +53,7 @@ enum Cmd {
         /// Name the phone shows for this laptop (default: the host name).
         #[arg(long)]
         name: Option<String>,
-        /// ntfy server for the relay transport (used from a later release).
+        /// ntfy server for responses when the phone is away from Bluetooth (docs/ntfy.md).
         #[arg(long, default_value = "https://ntfy.sh")]
         ntfy: String,
     },
@@ -242,6 +242,13 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
                     p.phone_name,
                     pairing::fingerprint(&p.phone_x25519)
                 );
+                match &p.push_endpoint {
+                    Some(_) => println!("          away from Bluetooth: through {}", p.ntfy),
+                    None => println!(
+                        "          away from Bluetooth: not set up (set it up in the app, then \
+                         connect once over Bluetooth)"
+                    ),
+                }
             }
             Ok(())
         }
@@ -619,6 +626,7 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
     let listener = api::bind(&store.paths().socket())?;
     let connector = ble::BleConnector::new().await?;
     let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+    let requeue = cmd_tx.clone();
     let (st_tx, st_rx) = watch::channel(LinkStatus::default());
     let agent_listener = nutus::ssh_agent::bind(&nutus::ssh_agent::socket(store.paths()))?;
     let cache = nutus::ssh_agent::KeyCache::load(Some(store.paths().config.join("ssh-keys.json")));
@@ -635,7 +643,23 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
     ));
     tokio::spawn(api::serve(listener, cmd_tx, st_rx));
 
-    let store = std::sync::Mutex::new(store);
+    let store = std::sync::Arc::new(std::sync::Mutex::new(store));
+    let s2 = store.clone();
+    let on_endpoint = move |p: &nutus::store::Pairing, url: &str| {
+        tokio::task::block_in_place(|| match s2.lock() {
+            Ok(mut s) => match s.set_push_endpoint(&p.id, url) {
+                Ok(true) => tracing::info!(phone = p.phone_name, "push endpoint updated"),
+                Ok(false) => {}
+                Err(e) => tracing::warn!("saving the push endpoint: {e}"),
+            },
+            Err(_) => tracing::warn!("store lock poisoned"),
+        });
+    };
+    let fallback = nutus::ntfy::NtfyFallback::new(
+        identity.clone(),
+        requeue,
+        std::sync::Arc::new(on_endpoint),
+    )?;
     let targets = || {
         tokio::task::block_in_place(|| {
             let Ok(mut s) = store.lock() else {
@@ -650,6 +674,7 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
                     Ok(sec) => Some(Target {
                         pairing: p,
                         adv_key: sec.adv_key,
+                        pairing_key: sec.pairing_key,
                     }),
                     Err(e) => {
                         tracing::warn!(phone = p.phone_name, "{e}");
@@ -671,6 +696,7 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
             &st_tx,
             &timing,
             &backoff,
+            Some(&fallback),
         ) => {}
         r = tokio::signal::ctrl_c() => r?,
         r = terminated() => r?,

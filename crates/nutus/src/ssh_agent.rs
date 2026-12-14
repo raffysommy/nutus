@@ -307,9 +307,7 @@ async fn sign(ctx: &Ctx, conn: &Conn, body: &[u8]) -> Result<Vec<u8>, String> {
             ssh::check_auth(data, &key.blob, flags, &conn.binds).map_err(|e| e.to_string())?;
         log_auth(&key, &check);
     }
-    if !ctx.status.borrow().connected {
-        return Err(format!("phone not connected (key {})", key.info.label));
-    }
+    // Not connected over BLE: the daemon tries ntfy after a short grace.
     let reported = conn
         .client
         .as_ref()

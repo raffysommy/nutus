@@ -9,6 +9,7 @@ import dev.nutus.core.KeystoreDh
 import dev.nutus.core.KeystoreException
 import dev.nutus.core.Peer
 import dev.nutus.core.generateKemSeed
+import dev.nutus.core.link.DEFAULT_NTFY
 import dev.nutus.core.link.PairedLaptop
 import org.json.JSONArray
 import org.json.JSONObject
@@ -83,6 +84,7 @@ class PhoneKeys(private val vault: Vault) {
                     peer = Peer(l.getString("x25519").unhex(), l.getString("kem_public").unhex()),
                     pairingKey = l.getString("pairing_key").unhex(),
                     created = l.getLong("created"),
+                    ntfy = l.optString("ntfy", DEFAULT_NTFY),
                 )
             }
         }
@@ -117,6 +119,7 @@ class PhoneKeys(private val vault: Vault) {
                             .put("kem_public", l.peer.kemPublic.hex())
                             .put("pairing_key", l.pairingKey.hex())
                             .put("created", l.created)
+                            .put("ntfy", l.ntfy)
                     },
                 ),
             )

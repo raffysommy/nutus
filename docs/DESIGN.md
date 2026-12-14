@@ -62,7 +62,7 @@ All security rests on Noise with static keys pinned at pairing; BLE link-layer s
 2. The phone scans it and connects over BLE (ntfy allowed as a fallback for pairing).
 3. They run `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`, phone as initiator, with the pairing secret as PSK. Knowing the PSK proves the phone scanned this QR; the laptop learns the phone's static key.
 4. Both sides store the peer's static key and a pairing ID. The laptop shows the phone name, the phone shows the laptop name, and the user confirms on both.
-5. Topic names for ntfy and the BLE advertising key are derived from the pairing (see Transports).
+5. The ntfy response topic and the BLE advertising key are derived from the pairing (see Transports).
 
 Unpairing is possible from either side and deletes the peer's key and derived material.
 
@@ -134,12 +134,14 @@ A loopback implementation exists for tests. Every request carries the transport 
 ### ntfy (fallback over the internet)
 
 - **Server:** configurable, default `https://ntfy.sh`; a self-hosted ntfy (one Go binary) is recommended to keep metadata away from third parties.
-- **Topics:** two per pairing, `req` and `resp`, named base32(HMAC(pairing key, "req" | "resp")) cut to 32 characters. Names are not secret; security comes from the Noise layer.
-- **Laptop:** publishes requests with HTTP POST and subscribes to `resp` through the JSON stream endpoint.
-- **Phone:** registers as a UnifiedPush client, with the ntfy app as distributor, so it is woken without its own always-on connection. It publishes responses with HTTP POST.
+- **Requests:** go to the phone's UnifiedPush endpoint for the pairing. The distributor (such as the ntfy app) chooses that URL, so the phone reports it to the laptop in `HelloAck` in every BLE session; the laptop accepts only `https` endpoints (`protocol/ntfy.md`).
+- **Responses:** one topic per pairing, `resp`, named base32(HMAC(pairing key, "nutus/1/ntfy-resp")) cut to 32 characters, on the server from the pairing QR. Names are not secret; security comes from the Noise layer.
+- **Laptop:** posts requests to the endpoint and subscribes to `resp` through the JSON stream endpoint. Key listings use the cached keys while the phone is away, so they cost no push message.
+- **Phone:** registers as a UnifiedPush client, one registration per paired laptop, so it is woken without its own always-on connection. It publishes responses with HTTP POST. The service runs with Bluetooth off, and pushes that arrive before it runs are queued for it.
+- **Setup and self-hosting:** `docs/ntfy.md`.
 - **Size:** requests stay under 4 KB. SSH sign data, SSHSIG blobs and OpenPGP digests all fit.
 - **Timeouts:** a request expires after 60 s over ntfy and 30 s over BLE; the phone refuses expired requests.
-- **Disabled over ntfy by default:** TOTP and key import. Both rely on proximity.
+- **Disabled over ntfy:** TOTP and key import. Both rely on proximity. TOTP accounts are also left out of key lists sent over ntfy, and the laptop refuses TOTP requests without a BLE session rather than send them.
 
 ## Android app
 
@@ -443,6 +445,7 @@ Ideas that reuse the same phone-as-approver core, not yet scheduled; ordered by 
 | Wear OS approvals | Approve from the watch; keys stay on the phone | 1–2 weeks |
 | Two-person approvals | Critical operations (release signing, production deploys) need approval from two paired phones | 1–2 weeks, after several-phones support |
 | Virtual PIV smart card | A PC/SC smart card through `vpcd`, for everything that speaks PIV, including Windows smart-card logon | 2–3 weeks |
+| Built-in ntfy connection, and native FCM | Away-from-Bluetooth requests without installing a distributor: the app's foreground service subscribes to a derived `req` topic itself (one keepalive connection, only while no BLE session), or a Play build uses Firebase through a small relay holding the Firebase key (no keepalive, but Play Services, a relay to run, and a GPL exception for the Firebase library). Today the Play build of the ntfy app already delivers ntfy.sh pushes through Firebase | 1–3 days |
 
 ## Decisions and open questions
 

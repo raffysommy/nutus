@@ -7,10 +7,12 @@ phone exchange. Code follows it, not the other way round.
 |---|---|
 | `nutus.cddl` | CBOR schema: envelope, every message body, pairing QR code, handshake payloads |
 | `noise.md` | Noise patterns, prologues, PSK derivation, frame layout |
+| `ntfy.md` | ntfy transport: endpoint and topic, encoding, freshness and replay checks |
 | `vectors/cbor.json` | Encodings of every message type, plus decode-only and error cases |
 | `vectors/handshake-pair.json` | Pairing: `Noise_IKpsk2` + ML-KEM-768 |
 | `vectors/handshake-session.json` | BLE session: `Noise_KKpsk2` + ML-KEM-768 |
 | `vectors/handshake-oneway.json` | ntfy request and response: `Noise_Kpsk0` + ML-KEM-768 |
+| `vectors/ntfy.json` | ntfy: `resp` topic names, freshness and replay decisions |
 | `vectors/ble.json` | BLE link layer: fragmentation, reassembly errors, advertising tags (`ble.md`) |
 | `vectors/totp.json` | TOTP: HMAC and truncation (RFC 4226/6238), code timing, `otpauth` URIs, origin normalisation |
 | `vectors/ssh.json` | SSH (`ssh.md`): keys from SubjectPublicKeyInfo, fingerprints, Keystore signatures in SSH form, `session-bind` verification, user-authentication checks |

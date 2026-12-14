@@ -62,6 +62,7 @@ class ApprovalActivity : ComponentActivity() {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 Surface(Modifier.fillMaxSize()) {
                     var trust by remember { mutableStateOf(false) }
+                    var confirmed by remember { mutableStateOf(p.confirm == null) }
                     Column(
                         Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -92,8 +93,14 @@ class ApprovalActivity : ComponentActivity() {
                                 Text(getString(R.string.trust_always))
                             }
                         }
+                        p.confirm?.let { statement ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = confirmed, onCheckedChange = { confirmed = it })
+                                Text(statement)
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(onClick = { authenticate(trust) }) { Text(getString(R.string.approve)) }
+                            Button(onClick = { authenticate(trust) }, enabled = confirmed) { Text(getString(R.string.approve)) }
                             OutlinedButton(onClick = { answer(false) }) { Text(getString(R.string.decline)) }
                         }
                     }

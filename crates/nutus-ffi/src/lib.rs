@@ -35,6 +35,15 @@ pub enum NutusError {
     /// SSH data refused; the text starts with the `ssh.md` error code.
     #[error("{0}")]
     Ssh(String),
+    /// An ntfy message refused; the text starts with the `ntfy.md` code.
+    #[error("{0}")]
+    Ntfy(String),
+}
+
+impl From<nutus_core::ntfy::NtfyError> for NutusError {
+    fn from(e: nutus_core::ntfy::NtfyError) -> Self {
+        Self::Ntfy(format!("{}: {e}", e.code()))
+    }
 }
 
 impl From<nutus_core::ssh::SshError> for NutusError {
@@ -898,4 +907,47 @@ pub fn git_window_secs() -> u64 {
 #[uniffi::export]
 pub fn sshsig_namespace_git() -> String {
     nutus_core::ssh::NAMESPACE_GIT.to_owned()
+}
+
+/// The pairing's `resp` topic on its ntfy server (`ntfy.md`).
+#[uniffi::export]
+pub fn ntfy_resp_topic(pairing_key: Vec<u8>) -> Result<String, NutusError> {
+    Ok(nutus_core::ntfy::resp_topic(&pairing_key)?)
+}
+
+/// Whether the laptop may post requests to `url` (`ntfy.md`).
+#[uniffi::export]
+pub fn ntfy_check_endpoint(url: String) -> Result<(), NutusError> {
+    Ok(nutus_core::ntfy::check_endpoint(&url)?)
+}
+
+/// Seconds an ntfy request may wait for its answer.
+#[uniffi::export]
+pub fn ntfy_request_limit_secs() -> u64 {
+    nutus_core::ntfy::REQUEST_LIMIT_SECS
+}
+
+/// The phone's memory of ntfy request ids: accepts each request once, and
+/// only while fresh (`ntfy.md`, "Checks"). Shared by all pairings: ids are
+/// random, so one cache serves them all.
+#[derive(uniffi::Object, Default)]
+pub struct NtfyReplayCache(std::sync::Mutex<nutus_core::ntfy::ReplayCache>);
+
+#[uniffi::export]
+impl NtfyReplayCache {
+    #[uniffi::constructor]
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Accepts the request with `id` and `ts` at the phone's time `now`,
+    /// or refuses it as stale or replayed.
+    pub fn check(&self, id: Vec<u8>, ts: u64, now: u64) -> Result<(), NutusError> {
+        let mut c = self
+            .0
+            .lock()
+            .map_err(|_| NutusError::State("replay cache poisoned".into()))?;
+        Ok(c.check(&id, ts, now)?)
+    }
 }

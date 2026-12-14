@@ -121,6 +121,18 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** Away from Bluetooth: choose the UnifiedPush distributor, then register every laptop. */
+    private fun setUpPush() {
+        if (dev.nutus.app.push.Push.distributors(this).isEmpty()) {
+            Nutus.update { it.copy(error = getString(R.string.away_no_distributor)) }
+            return
+        }
+        dev.nutus.app.push.Push.setUp(this, Nutus.state.value.laptops) { ok ->
+            if (ok) Nutus.service?.registerPush()
+            Nutus.service?.pushChanged()
+        }
+    }
+
     private fun startTotpScan() {
         scanTotp.launch(
             ScanOptions()
@@ -192,11 +204,27 @@ class MainActivity : ComponentActivity() {
                             Text(l.name, style = MaterialTheme.typography.titleSmall)
                             Text(getString(R.string.key_fingerprint, l.fingerprint), fontFamily = FontFamily.Monospace)
                             Text(getString(R.string.paired_on, DateFormat.getDateInstance().format(Date(l.created * 1000))))
+                            Text(
+                                getString(
+                                    when {
+                                        l.idHex in s.pushEndpoints -> R.string.away_ready
+                                        s.pushReady -> R.string.away_pending
+                                        else -> R.string.away_off
+                                    },
+                                    l.ntfy,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                         Spacer(Modifier.width(8.dp))
                         TextButton(onClick = { forgetting = l }) { Text(getString(R.string.forget)) }
                     }
                 }
+            }
+
+            if (s.laptops.isNotEmpty() && s.laptops.any { it.idHex !in s.pushEndpoints }) {
+                Text(getString(R.string.away_explain), style = MaterialTheme.typography.bodySmall)
+                Button(onClick = ::setUpPush, enabled = s.running) { Text(getString(R.string.away_set_up)) }
             }
 
             SshSection(s)

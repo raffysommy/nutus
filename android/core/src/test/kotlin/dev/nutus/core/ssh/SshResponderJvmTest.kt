@@ -119,9 +119,10 @@ class SshResponderJvmTest {
             record = { events += it },
         )
 
-        fun sign(data: ByteArray, binds: List<SessionBind>, kind: PayloadKind = PayloadKind.Ssh, reported: List<ContextField> = emptyList()): SignResponse {
+        fun sign(data: ByteArray, binds: List<SessionBind>, kind: PayloadKind = PayloadKind.Ssh, reported: List<ContextField> = emptyList(), via: Via = Via.BLE): SignResponse {
+            replies.clear()
             val req = SignRequest(key.id, Purpose.SshAuth, SignPayload(kind, data, null), 0u, binds, reported)
-            responder.request(laptop, req, Via.BLE) { replies += it }
+            responder.request(laptop, req, via) { replies += it }
             return replies.single()
         }
 
@@ -316,5 +317,30 @@ class SshResponderJvmTest {
         val window = Rig(key())
         window.sign(userauth(sidB), listOf(bind(hostB, sidB, false)))
         assertTrue(!window.asked.single().canTrust)
+    }
+
+    @Test
+    fun overNtfyOneApprovalOpensFiveMinutesForThatHost() {
+        val rig = Rig(key(known = listOf(known(hostB))))
+        val login = { sid: ByteArray -> rig.sign(userauth(sid), listOf(bind(hostB, sid, false)), via = Via.NTFY) }
+        verifies(login(sidA), userauth(sidA))
+        assertEquals(1, rig.asked.size)
+        assertTrue(rig.asked.single().away)
+        rig.clock += 300
+        verifies(login(sidB), userauth(sidB))
+        assertEquals(1, rig.asked.size)
+        rig.clock += 1
+        verifies(login(sidA), userauth(sidA))
+        assertEquals(2, rig.asked.size)
+    }
+
+    @Test
+    fun overNtfyNewHostsAlwaysAsk() {
+        val rig = Rig(key())
+        repeat(2) { rig.sign(userauth(sidB), listOf(bind(hostB, sidB, false)), via = Via.NTFY) }
+        // The first approval remembers the host, but a new host asked with
+        // its fingerprint marked for explicit confirmation.
+        assertTrue(rig.asked.first().newHost && rig.asked.first().away)
+        assertTrue(!Rig(key()).also { it.sign(userauth(sidB), listOf(bind(hostB, sidB, false))) }.asked.single().away)
     }
 }

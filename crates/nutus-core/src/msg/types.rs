@@ -214,13 +214,17 @@ pub struct Hello {
     pub capabilities: Vec<String>,
 }
 
-/// HelloAck: `{0: version, 1: name, 2: [* capability]}`.
+/// HelloAck: `{0: version, 1: name, 2: [* capability], ? 3: push endpoint}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HelloAck {
     pub version: u64,
     pub name: String,
     pub capabilities: Vec<String>,
+    /// The phone's UnifiedPush endpoint for this pairing (`ntfy.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub push_endpoint: Option<String>,
 }
 
 /// PairConfirm: `{0: accepted, ? 1: adv-key}`. Sent by each side over the

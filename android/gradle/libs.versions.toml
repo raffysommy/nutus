@@ -6,6 +6,7 @@ activity-compose = "1.13.0"
 jna = "5.19.1"
 zxing-embedded = "4.3.0"
 zxing-core = "3.5.4"
+unifiedpush-connector = "3.3.6"
 kotlinx-serialization-json = "1.13.0"
 junit = "4.13.2"
 androidx-test-runner = "1.7.0"
@@ -25,6 +26,7 @@ activity-compose = { module = "androidx.activity:activity-compose", version.ref 
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 zxing-embedded = { module = "com.journeyapps:zxing-android-embedded", version.ref = "zxing-embedded" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing-core" }
+unifiedpush-connector = { module = "org.unifiedpush.android:connector", version.ref = "unifiedpush-connector" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization-json" }
 junit = { module = "junit:junit", version.ref = "junit" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }

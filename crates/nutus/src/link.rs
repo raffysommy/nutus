@@ -85,6 +85,8 @@ pub struct LinkStatus {
     pub session_since: Option<u64>,
     pub rekeys: u32,
     pub last_rtt_ms: Option<u64>,
+    /// The phone's UnifiedPush endpoint from HelloAck (`ntfy.md`).
+    pub push_endpoint: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -174,12 +176,12 @@ pub async fn run(
     let ack = timeout(timing.step_timeout, channel::recv(link, &mut session))
         .await
         .map_err(|_| ChannelError::Timeout("HelloAck"))??;
-    let reported = match ack.msg {
+    let (reported, push_endpoint) = match ack.msg {
         Message::HelloAck(a) if ack.id == hello.id => {
             if a.version != PROTOCOL_VERSION {
                 return Err(LinkError::Version(a.version));
             }
-            a.name
+            (a.name, a.push_endpoint)
         }
         other => {
             return Err(
@@ -196,6 +198,7 @@ pub async fn run(
             session_since: Some(channel::now()),
             rekeys: 0,
             last_rtt_ms: None,
+            push_endpoint,
         };
     });
     tracing::info!(phone = phone_name, "session established");

@@ -43,6 +43,8 @@ class PendingApproval(
     val canTrust: Boolean,
     /** For keys that need authentication on every use: the operation to authenticate. */
     val crypto: Signature?,
+    /** A statement the user must tick before approving (fingerprint over ntfy). */
+    val confirm: String? = null,
     private val done: (ok: Boolean?, trust: Boolean, authenticated: Any?) -> Unit,
 ) {
     private val answered = AtomicBoolean(false)
@@ -109,6 +111,12 @@ class Approvals(private val context: Context) : Approver, SshApprover {
             warning = warning,
             canTrust = view.canTrust,
             crypto = crypto as? Signature,
+            // Away from Bluetooth, anything but a known host is confirmed explicitly.
+            confirm = if (view.away && (dest == null || view.newHost || view.hops.isNotEmpty())) {
+                c.getString(R.string.confirm_fingerprint, dest?.fingerprint ?: c.getString(R.string.host_unknown))
+            } else {
+                null
+            },
         ) { ok, trust, authenticated -> done(ok, if (ok == true) SshApproval(trust, authenticated) else null) }
     }
 
@@ -140,11 +148,12 @@ class Approvals(private val context: Context) : Approver, SshApprover {
         warning: String?,
         canTrust: Boolean,
         crypto: Signature?,
+        confirm: String? = null,
         done: (Boolean?, Boolean, Any?) -> Unit,
     ) {
         val id = ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val notificationId = id.hashCode()
-        val p = PendingApproval(id, title, laptop, verified, reported, why, warning, canTrust, crypto) { ok, trust, auth ->
+        val p = PendingApproval(id, title, laptop, verified, reported, why, warning, canTrust, crypto, confirm) { ok, trust, auth ->
             pending.remove(id)
             nm.cancel(notificationId)
             done(ok, trust, auth)

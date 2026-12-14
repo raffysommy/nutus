@@ -238,6 +238,19 @@ pub struct Pairing {
     pub phone_kem_public: Vec<u8>,
     /// Unix time of pairing.
     pub created: u64,
+    /// The ntfy server from the pairing QR code (`protocol/ntfy.md`).
+    #[serde(default = "default_ntfy")]
+    pub ntfy: String,
+    /// The phone's UnifiedPush endpoint, as it last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_endpoint: Option<String>,
+}
+
+/// The ntfy server of pairings made before it was stored.
+pub const DEFAULT_NTFY: &str = "https://ntfy.sh";
+
+fn default_ntfy() -> String {
+    DEFAULT_NTFY.to_owned()
 }
 
 impl Pairing {
@@ -467,6 +480,21 @@ impl Store {
         Ok(())
     }
 
+    /// Records the push endpoint the phone of pairing `id` reported; false
+    /// if it was already known or the pairing is gone.
+    pub fn set_push_endpoint(&mut self, id: &[u8], endpoint: &str) -> Result<bool> {
+        self.reload()?;
+        let Some(p) = self.state.pairings.iter_mut().find(|p| p.id == id) else {
+            return Ok(false);
+        };
+        if p.push_endpoint.as_deref() == Some(endpoint) {
+            return Ok(false);
+        }
+        p.push_endpoint = Some(endpoint.to_owned());
+        self.save()?;
+        Ok(true)
+    }
+
     /// Removes the pairing whose id starts with `prefix` (hex) or whose phone
     /// name is `prefix`. Returns it.
     pub fn remove_pairing(&mut self, which: &str) -> Result<Option<Pairing>> {
@@ -522,6 +550,8 @@ mod tests {
             phone_x25519: vec![key; 32],
             phone_kem_public: vec![0; 1184],
             created: 1,
+            ntfy: DEFAULT_NTFY.into(),
+            push_endpoint: None,
         }
     }
 

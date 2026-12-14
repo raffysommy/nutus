@@ -13,6 +13,7 @@ import dev.nutus.core.proto.HelloAck
 import dev.nutus.core.proto.Message
 import dev.nutus.core.proto.PairConfirm
 import dev.nutus.core.proto.PairingQr
+import dev.nutus.core.proto.Via
 import dev.nutus.core.sessionAccept
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -25,6 +26,8 @@ class PairedLaptop(
     val pairingKey: ByteArray,
     /** Unix time of pairing. */
     val created: Long,
+    /** The laptop's ntfy server, from the pairing QR code (`protocol/ntfy.md`). */
+    val ntfy: String = DEFAULT_NTFY,
 ) {
     val idHex: String get() = id.toHex()
     val fingerprint: String get() = fingerprint(peer.x25519)
@@ -54,7 +57,7 @@ sealed interface LinkEvent {
  * user; a reply after the link closed is dropped.
  */
 fun interface RequestHandler {
-    fun onRequest(laptop: PairedLaptop, msg: Message, reply: (Message) -> Unit)
+    fun onRequest(laptop: PairedLaptop, msg: Message, via: Via, reply: (Message) -> Unit)
 }
 
 /** A protocol error: the caller drops the connection. */
@@ -73,14 +76,17 @@ class PhoneLink(
     private val laptops: () -> List<PairedLaptop>,
     private val send: (ByteArray) -> Unit,
     private val events: (LinkEvent) -> Unit,
-    private val requests: RequestHandler = RequestHandler { _, _, _ -> },
+    private val requests: RequestHandler = RequestHandler { _, _, _, _ -> },
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
+    /** This phone's UnifiedPush endpoint for a laptop, reported in HelloAck. */
+    private val pushEndpoint: (PairedLaptop) -> String? = { null },
 ) {
     private var closed = false
     private var session: Session? = null
     private var laptop: PairedLaptop? = null
 
     private var pairing: PairingInitiator? = null
+    private var pairingNtfy: String = DEFAULT_NTFY
     private var paired: PairingResult? = null
     private var myDecision: Boolean? = null
     private var laptopDecision: Boolean? = null
@@ -101,6 +107,7 @@ class PhoneLink(
     fun startPairing(qr: PairingQr) {
         val p = PairingInitiator.start(identity, qr, phoneName)
         pairing = p
+        pairingNtfy = qr.ntfyUrl
         send(p.firstFrame())
     }
 
@@ -161,7 +168,7 @@ class PhoneLink(
         val reply: Message = when (val m = env.msg) {
             is Message.Hello -> {
                 if (PROTOCOL_VERSION !in m.v1.versions) throw LinkException("laptop speaks ${m.v1.versions}")
-                Message.HelloAck(HelloAck(PROTOCOL_VERSION, phoneName, emptyList()))
+                Message.HelloAck(HelloAck(PROTOCOL_VERSION, phoneName, emptyList(), laptop?.let(pushEndpoint)))
             }
             is Message.Ping -> {
                 events(LinkEvent.Pinged)
@@ -176,7 +183,7 @@ class PhoneLink(
             is Message.ListKeys, is Message.TotpRequest, is Message.SignRequest, is Message.ImportKey -> {
                 val l = laptop ?: throw LinkException("request outside a session")
                 if (paired != null) throw LinkException("request during pairing")
-                requests.onRequest(l, m) { r -> respond(env.id, r) }
+                requests.onRequest(l, m, Via.BLE) { r -> respond(env.id, r) }
                 return
             }
             else -> return // Not for this phone version; ignored.
@@ -203,7 +210,7 @@ class PhoneLink(
                 paired = null
                 events(
                     LinkEvent.Paired(
-                        PairedLaptop(r.pairingId, r.laptopName, r.laptop, r.pairingKey, now()),
+                        PairedLaptop(r.pairingId, r.laptopName, r.laptop, r.pairingKey, now(), pairingNtfy),
                     ),
                 )
             }
@@ -228,6 +235,9 @@ class PhoneLink(
         private val random = SecureRandom()
     }
 }
+
+/** The ntfy server of pairings made before it was stored. */
+const val DEFAULT_NTFY = "https://ntfy.sh"
 
 fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 

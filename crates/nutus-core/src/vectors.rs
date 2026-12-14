@@ -225,6 +225,19 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
                     version: 1,
                     name: "Pixel 9".into(),
                     capabilities: vec!["strongbox".into()],
+                    push_endpoint: None,
+                }),
+            ),
+        ),
+        (
+            "hello-ack-push-endpoint",
+            env(
+                "hello-ack",
+                Message::HelloAck(HelloAck {
+                    version: 1,
+                    name: "Pixel 9".into(),
+                    capabilities: vec!["strongbox".into()],
+                    push_endpoint: Some("https://ntfy.sh/upAbCdEf012345?up=1".into()),
                 }),
             ),
         ),
@@ -1441,6 +1454,149 @@ fn check_oneway(v: &HandshakeVector) -> Result<()> {
     expect_eq(n, "payload", &back, &m.payload)?;
     decode_envelope(&back).map_err(|e| fail(n, e))?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// ntfy transport
+
+/// `protocol/vectors/ntfy.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NtfyFile {
+    pub format: u32,
+    pub description: String,
+    pub topics: Vec<TopicVector>,
+    /// Requests checked in order against one replay cache.
+    pub replay: Vec<ReplayStep>,
+    pub endpoints: Vec<EndpointVector>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TopicVector {
+    pub pairing_key: String,
+    pub resp_topic: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReplayStep {
+    pub id: String,
+    pub ts: u64,
+    pub now: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EndpointVector {
+    pub url: String,
+    pub ok: bool,
+}
+
+fn replay_steps() -> Vec<(Vec<u8>, u64, u64)> {
+    let t = 1_800_000_000;
+    let (a, b, c) = (id("ntfy/a"), id("ntfy/b"), id("ntfy/c"));
+    vec![
+        (a.clone(), t, t),             // fresh
+        (a.clone(), t, t + 1),         // replay
+        (b.clone(), t - 121, t + 1),   // stale (past)
+        (b.clone(), t + 122, t + 1),   // stale (future)
+        (b.clone(), t + 121, t + 1),   // edge of the window: fresh
+        (b, t + 121, t + 2),           // replay
+        (c.clone(), t + 100, t + 220), // fresh
+        (c, t + 101, t + 220),         // same id, another ts: replay
+        (a, t + 240, t + 240),         // a was seen at t: forgotten after 240 s
+    ]
+}
+
+/// Builds `ntfy.json`.
+pub fn generate_ntfy() -> Result<NtfyFile> {
+    use crate::ntfy;
+    let topics = ["ntfy/pairing-key-1", "ntfy/pairing-key-2"]
+        .iter()
+        .map(|l| {
+            let key = fixed_bytes(l, 32);
+            Ok(TopicVector {
+                resp_topic: ntfy::resp_topic(&key).map_err(|e| fail("ntfy", e))?,
+                pairing_key: hex::encode(key),
+            })
+        })
+        .collect::<Result<_>>()?;
+    let mut cache = ntfy::ReplayCache::new();
+    let replay = replay_steps()
+        .into_iter()
+        .map(|(id, ts, now)| ReplayStep {
+            error: cache.check(&id, ts, now).err().map(|e| e.code().into()),
+            id: hex::encode(id),
+            ts,
+            now,
+        })
+        .collect();
+    let endpoints = [
+        "https://ntfy.sh/upAbCdEf012345?up=1",
+        "https://push.example.org:8443/up/x",
+        "http://localhost:8080/up1",
+        "http://127.0.0.1/up1",
+        "http://[::1]:8080/up1",
+        "http://ntfy.sh/upAbCdEf012345",
+        "http://localhost.example.org/up",
+        "https://user@example.org/up",
+        "https://exa mple.org/up",
+        "https://",
+        "ftp://example.org/up",
+        "ntfy.sh/up",
+    ]
+    .iter()
+    .map(|u| EndpointVector {
+        url: (*u).into(),
+        ok: ntfy::check_endpoint(u).is_ok(),
+    })
+    .collect();
+    Ok(NtfyFile {
+        format: 1,
+        description: "ntfy transport (protocol/ntfy.md): resp topic names, a sequence of \
+                      requests through one replay cache, endpoint validation."
+            .into(),
+        topics,
+        replay,
+        endpoints,
+    })
+}
+
+/// Checks `ntfy.json`; returns the number of checks.
+pub fn check_ntfy_json(json: &str) -> Result<usize> {
+    use crate::ntfy;
+    let n = "ntfy.json";
+    let file: NtfyFile = serde_json::from_str(json).map_err(|e| fail(n, e))?;
+    let mut checks = 0;
+    for v in &file.topics {
+        let key = unhex(n, "pairing_key", &v.pairing_key)?;
+        let t = ntfy::resp_topic(&key).map_err(|e| fail(n, e))?;
+        if t != v.resp_topic {
+            return Err(fail(n, format!("topic {t} != {}", v.resp_topic)));
+        }
+        checks += 1;
+    }
+    let mut cache = ntfy::ReplayCache::new();
+    for (i, v) in file.replay.iter().enumerate() {
+        let id = unhex(n, "id", &v.id)?;
+        let got = cache
+            .check(&id, v.ts, v.now)
+            .err()
+            .map(|e| e.code().to_owned());
+        if got != v.error {
+            return Err(fail(
+                n,
+                format!("replay step {i}: {got:?} != {:?}", v.error),
+            ));
+        }
+        checks += 1;
+    }
+    for v in &file.endpoints {
+        if ntfy::check_endpoint(&v.url).is_ok() != v.ok {
+            return Err(fail(n, format!("endpoint {}", v.url)));
+        }
+        checks += 1;
+    }
+    Ok(checks)
 }
 
 // ---------------------------------------------------------------------------
@@ -2824,6 +2980,7 @@ pub fn generate_all() -> Result<Vec<(&'static str, String)>> {
         ("handshake-session.json", pretty(&generate_session()?)?),
         ("handshake-oneway.json", pretty(&generate_oneway()?)?),
         ("ble.json", pretty(&generate_ble()?)?),
+        ("ntfy.json", pretty(&generate_ntfy()?)?),
         ("totp.json", pretty(&generate_totp()?)?),
         ("ssh.json", pretty(&generate_ssh()?)?),
     ])
@@ -2835,6 +2992,8 @@ pub fn check_file(name: &str, json: &str) -> Result<usize> {
         check_cbor_json(json)
     } else if name == "ble.json" {
         check_ble_json(json)
+    } else if name == "ntfy.json" {
+        check_ntfy_json(json)
     } else if name == "totp.json" {
         check_totp_json(json)
     } else if name == "ssh.json" {

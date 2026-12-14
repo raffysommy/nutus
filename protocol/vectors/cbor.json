@@ -44,6 +44,26 @@
       "cbor": "a5000101020250c8566b63ba44e5014821ff2796e29124031a6b1c0b4004a300010167506978656c20390281697374726f6e67626f78"
     },
     {
+      "name": "hello-ack-push-endpoint",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "capabilities": [
+            "strongbox"
+          ],
+          "name": "Pixel 9",
+          "push_endpoint": "https://ntfy.sh/upAbCdEf012345?up=1",
+          "version": 1
+        },
+        "id": "c8566b63ba44e5014821ff2796e29124",
+        "ts": 1797000000,
+        "type": "hello-ack",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 2, 2: h'c8566b63ba44e5014821ff2796e29124', 3: 1797000000, 4: {0: 1, 1: \"Pixel 9\", 2: [\"strongbox\"], 3: \"https://ntfy.sh/upAbCdEf012345?up=1\"}}",
+      "cbor": "a5000101020250c8566b63ba44e5014821ff2796e29124031a6b1c0b4004a400010167506978656c20390281697374726f6e67626f7803782368747470733a2f2f6e7466792e73682f75704162436445663031323334353f75703d31"
+    },
+    {
       "name": "ping",
       "kind": "envelope",
       "value": {

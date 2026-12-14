@@ -75,6 +75,13 @@
     <string name="save">Save</string>
     <string name="paused">Pause automatic approvals</string>
     <string name="paused_text">Every request then asks for your fingerprint or PIN.</string>
+    <string name="away_ready">Away from Bluetooth: ready (%1$s)</string>
+    <string name="away_pending">Away from Bluetooth: waiting for the push endpoint; then connect once over Bluetooth</string>
+    <string name="away_off">Away from Bluetooth: off</string>
+    <string name="away_explain">When the laptop is out of Bluetooth range, nutus can reach this phone through an ntfy server. It needs a UnifiedPush distributor, such as the ntfy app (F-Droid). TOTP codes and key import stay Bluetooth-only.</string>
+    <string name="away_set_up">Set up away-from-Bluetooth requests</string>
+    <string name="away_no_distributor">No UnifiedPush distributor installed: install the ntfy app (from F-Droid), then try again.</string>
+    <string name="confirm_fingerprint">I checked the host key fingerprint: %1$s</string>
     <string name="ssh_keys">SSH and Git keys</string>
     <string name="ssh_key_line">%1$s · %2$s · %3$s · %4$s</string>
     <string name="ssh_purpose">Purpose</string>
