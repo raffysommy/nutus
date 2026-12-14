@@ -70,7 +70,13 @@ fn ssh_keygen_formats() {
         "ed25519",
     );
     check(d, "p256", &["-t", "ecdsa", "-b", "256"], "", "ecdsa-p256");
-    check(d, "p384", &["-t", "ecdsa", "-b", "384"], "pw-test", "ecdsa-p384");
+    check(
+        d,
+        "p384",
+        &["-t", "ecdsa", "-b", "384"],
+        "pw-test",
+        "ecdsa-p384",
+    );
     check(d, "p521", &["-t", "ecdsa", "-b", "521"], "", "ecdsa-p521");
     check(d, "rsa", &["-t", "rsa", "-b", "2048"], "pw-test", "rsa");
     check(d, "rsa3072", &["-t", "rsa", "-b", "3072"], "", "rsa");
