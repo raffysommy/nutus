@@ -306,6 +306,10 @@ class NutusService : Service() {
         Nutus.update { it.copy(sshKeys = signKeys.all) }
     }
 
+    /** The newest audit log entries, newest first (for the Home tab). */
+    fun recentActivity(n: Int): List<org.json.JSONObject> =
+        if (::audit.isInitialized) audit.recent(n) else emptyList()
+
     fun setPaused(paused: Boolean) {
         settings.paused = paused
         Nutus.update { it.copy(paused = paused) }
@@ -530,7 +534,7 @@ class NutusService : Service() {
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         val n = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(getString(R.string.notification_text))
             .setContentIntent(open)

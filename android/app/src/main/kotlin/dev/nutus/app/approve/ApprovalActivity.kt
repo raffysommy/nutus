@@ -8,7 +8,6 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,8 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.nutus.app.R
@@ -59,7 +56,7 @@ class ApprovalActivity : ComponentActivity() {
         }
         request = p
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            dev.nutus.app.ui.NutusTheme {
                 Surface(Modifier.fillMaxSize()) {
                     var trust by remember { mutableStateOf(false) }
                     var confirmed by remember { mutableStateOf(p.confirm == null) }

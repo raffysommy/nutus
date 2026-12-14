@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.nutus.app
 
+import androidx.compose.material3.AssistChip
+import dev.nutus.app.ui.Section
+import dev.nutus.app.ui.Tile
+import dev.nutus.app.ui.algName
+import dev.nutus.app.ui.protectionName
+import dev.nutus.app.ui.purposeName
+import dev.nutus.app.ui.storageName
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,10 +16,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -42,49 +50,35 @@ import dev.nutus.core.ssh.SshKey
 import dev.nutus.core.sshAuthorizedKey
 import dev.nutus.core.sshFingerprintSpki
 
-/** SSH login and Git signing keys: create, copy the public key, known hosts, remove. */
+/** Keys for SSH logins, Git and OpenPGP signing, grouped by what they do. */
 @Composable
-fun SshSection(s: UiState) {
-    var creating by remember { mutableStateOf(false) }
+fun KeysTab(s: UiState) {
     var removing by remember { mutableStateOf<SshKey?>(null) }
     var hosts by remember { mutableStateOf<SshKey?>(null) }
-    val context = LocalContext.current
-    Text(stringResource(R.string.ssh_keys), style = MaterialTheme.typography.titleMedium)
-    if (s.sshKeys.isEmpty()) Text(stringResource(R.string.none))
-    for (k in s.sshKeys) {
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    buildString {
-                        append(k.label)
-                        if (k.origin == KeyOrigin.Imported) append(" · ").append(stringResource(R.string.key_imported))
-                        if (k.retiring) append(" · ").append(stringResource(R.string.key_retiring))
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (k.retiring) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified,
-                )
-                Text(
-                    stringResource(R.string.ssh_key_line, purposeName(k.purpose), algName(k.alg), storageName(k.storage), SshKeys.protectionText(k.protection)),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    runCatching { sshFingerprintSpki(k.spki) }.getOrDefault("?"),
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                val login = k.purpose == Purpose.SshAuth
-                if (login) Text(pluralStringResource(R.plurals.ssh_known_hosts, k.knownHosts.size, k.knownHosts.size), style = MaterialTheme.typography.bodySmall)
-                Row {
-                    TextButton(onClick = { copyPublicKey(context, k) }) { Text(stringResource(R.string.ssh_copy)) }
-                    if (login) TextButton(onClick = { hosts = k }) { Text(stringResource(R.string.ssh_hosts)) }
-                    TextButton(onClick = { removing = k }) { Text(stringResource(R.string.remove)) }
-                }
-            }
+    Text(
+        stringResource(R.string.keys_explain),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (s.sshKeys.isEmpty()) {
+        Tile {
+            Text(stringResource(R.string.keys_none), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.keys_none_text), style = MaterialTheme.typography.bodyMedium)
         }
     }
-    Button(onClick = { creating = true }, enabled = s.running) { Text(stringResource(R.string.ssh_create)) }
+    val groups = listOf(
+        Triple(Purpose.SshAuth, R.string.group_login, R.string.group_login_text),
+        Triple(Purpose.GitSsh, R.string.group_git, R.string.group_git_text),
+        Triple(Purpose.OpenPgp, R.string.group_pgp, R.string.group_pgp_text),
+    )
+    for ((purpose, title, text) in groups) {
+        val keys = s.sshKeys.filter { it.purpose == purpose }
+        if (keys.isEmpty()) continue
+        Section(stringResource(title), stringResource(text)) {
+            for (k in keys) KeyCard(k, onHosts = { hosts = k }, onRemove = { removing = k })
+        }
+    }
 
-    if (creating) CreateKeyDialog { creating = false }
     removing?.let { k ->
         AlertDialog(
             onDismissRequest = { removing = null },
@@ -104,12 +98,61 @@ fun SshSection(s: UiState) {
             title = { Text(stringResource(R.string.ssh_hosts_title, k.label)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.ssh_hosts_explain), style = MaterialTheme.typography.bodySmall)
                     if (k.knownHosts.isEmpty()) Text(stringResource(R.string.none))
                     for (h in k.knownHosts) HostRow(k, h)
                 }
             },
             confirmButton = { TextButton(onClick = { hosts = null }) { Text(stringResource(R.string.close)) } },
         )
+    }
+}
+
+@Composable
+private fun KeyCard(k: SshKey, onHosts: () -> Unit, onRemove: () -> Unit) {
+    val context = LocalContext.current
+    var details by remember { mutableStateOf(false) }
+    Tile {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(k.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (k.origin == KeyOrigin.Imported) AssistChip(onClick = {}, label = { Text(stringResource(R.string.key_imported)) })
+            if (k.retiring) {
+                AssistChip(
+                    onClick = {},
+                    label = { Text(stringResource(R.string.key_retiring), color = MaterialTheme.colorScheme.error) },
+                )
+            }
+        }
+        Text(protectionName(k.purpose, k.protection), style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(R.string.stored_in, storageName(k.storage)), style = MaterialTheme.typography.bodySmall)
+        if (k.retiring) {
+            Text(stringResource(R.string.key_retiring_text), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        val login = k.purpose == Purpose.SshAuth
+        if (details) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(R.string.key_details, algName(k.alg), purposeName(k.purpose)), style = MaterialTheme.typography.bodySmall)
+                Text(
+                    runCatching { sshFingerprintSpki(k.spki) }.getOrDefault("?"),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        Row {
+            if (k.purpose != Purpose.OpenPgp) {
+                TextButton(onClick = { copyPublicKey(context, k) }) { Text(stringResource(R.string.ssh_copy)) }
+            }
+            if (login) {
+                TextButton(onClick = onHosts) {
+                    Text(pluralStringResource(R.plurals.ssh_known_hosts, k.knownHosts.size, k.knownHosts.size))
+                }
+            }
+        }
+        Row {
+            TextButton(onClick = { details = !details }) { Text(stringResource(if (details) R.string.less else R.string.details)) }
+            TextButton(onClick = onRemove) { Text(stringResource(R.string.remove)) }
+        }
     }
 }
 
@@ -132,52 +175,39 @@ private fun copyPublicKey(context: Context, k: SshKey) {
     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(k.label, line))
 }
 
-@Composable
-private fun purposeName(p: Purpose) = when (p) {
-    Purpose.SshAuth -> stringResource(R.string.purpose_login)
-    Purpose.GitSsh -> stringResource(R.string.purpose_git)
-    Purpose.OpenPgp -> stringResource(R.string.purpose_pgp)
-    else -> p.toString()
-}
-
-private fun algName(alg: Alg) = when (alg) {
-    Alg.Ed25519 -> "Ed25519"
-    Alg.EcdsaP256 -> "ECDSA P-256"
-    Alg.EcdsaP384 -> "ECDSA P-384"
-    Alg.EcdsaP521 -> "ECDSA P-521"
-    Alg.Rsa -> "RSA"
-    else -> alg.toString()
-}
-
 /** Purpose (`ssh-auth`, `git-ssh` or `openpgp`), algorithm and protection: chosen once, at creation. */
 @Composable
-private fun CreateKeyDialog(onDone: () -> Unit) {
+fun CreateKeyDialog(onDone: () -> Unit) {
     var label by remember { mutableStateOf("") }
     var alg by remember { mutableStateOf<Alg>(Alg.EcdsaP256) }
     var purpose by remember { mutableStateOf<Purpose>(Purpose.SshAuth) }
     var protection by remember { mutableStateOf<Protection>(Protection.Window) }
+    var advanced by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDone,
         title = { Text(stringResource(R.string.ssh_create)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(label, { label = it }, label = { Text(stringResource(R.string.ssh_label)) }, singleLine = true)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.ssh_purpose), style = MaterialTheme.typography.labelLarge)
-                Choice(purpose == Purpose.SshAuth, stringResource(R.string.purpose_login_long)) {
+                Choice(purpose == Purpose.SshAuth, stringResource(R.string.purpose_login_long), stringResource(R.string.purpose_login_hint)) {
                     purpose = Purpose.SshAuth
                     protection = Protection.Window
                 }
-                Choice(purpose == Purpose.GitSsh, stringResource(R.string.purpose_git_long)) {
+                Choice(purpose == Purpose.GitSsh, stringResource(R.string.purpose_git_long), stringResource(R.string.purpose_git_hint)) {
                     purpose = Purpose.GitSsh
                     protection = Protection.AppPolicy
                 }
-                Choice(purpose == Purpose.OpenPgp, stringResource(R.string.purpose_pgp_long)) {
+                Choice(purpose == Purpose.OpenPgp, stringResource(R.string.purpose_pgp_long), stringResource(R.string.purpose_pgp_hint)) {
                     purpose = Purpose.OpenPgp
                     protection = Protection.AppPolicy
                 }
-                Text(stringResource(R.string.ssh_alg), style = MaterialTheme.typography.labelLarge)
-                Choice(alg == Alg.EcdsaP256, stringResource(R.string.ssh_alg_p256)) { alg = Alg.EcdsaP256 }
-                if (SshKeys.ed25519Available) Choice(alg == Alg.Ed25519, stringResource(R.string.ssh_alg_ed25519)) { alg = Alg.Ed25519 }
+                OutlinedTextField(
+                    label,
+                    { label = it },
+                    label = { Text(stringResource(R.string.ssh_label)) },
+                    supportingText = { Text(stringResource(R.string.ssh_label_hint)) },
+                    singleLine = true,
+                )
                 Text(stringResource(R.string.ssh_protection), style = MaterialTheme.typography.labelLarge)
                 if (purpose == Purpose.GitSsh || purpose == Purpose.OpenPgp) {
                     Choice(protection == Protection.AppPolicy, stringResource(R.string.git_app_policy)) { protection = Protection.AppPolicy }
@@ -186,6 +216,14 @@ private fun CreateKeyDialog(onDone: () -> Unit) {
                     Choice(protection == Protection.Window, stringResource(R.string.ssh_window)) { protection = Protection.Window }
                     Choice(protection == Protection.PerUse, stringResource(R.string.ssh_per_use)) { protection = Protection.PerUse }
                     Choice(protection == Protection.AppPolicy, stringResource(R.string.ssh_app_policy)) { protection = Protection.AppPolicy }
+                }
+                TextButton(onClick = { advanced = !advanced }) {
+                    Text(stringResource(if (advanced) R.string.advanced_hide else R.string.advanced_show))
+                }
+                if (advanced) {
+                    Text(stringResource(R.string.ssh_alg), style = MaterialTheme.typography.labelLarge)
+                    Choice(alg == Alg.EcdsaP256, stringResource(R.string.ssh_alg_p256)) { alg = Alg.EcdsaP256 }
+                    if (SshKeys.ed25519Available) Choice(alg == Alg.Ed25519, stringResource(R.string.ssh_alg_ed25519)) { alg = Alg.Ed25519 }
                 }
                 Text(stringResource(R.string.ssh_fixed), style = MaterialTheme.typography.bodySmall)
             }
@@ -201,9 +239,12 @@ private fun CreateKeyDialog(onDone: () -> Unit) {
 }
 
 @Composable
-private fun Choice(selected: Boolean, text: String, onClick: () -> Unit) {
+private fun Choice(selected: Boolean, text: String, hint: String? = null, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().selectable(selected, onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected = selected, onClick = onClick)
-        Text(text, style = MaterialTheme.typography.bodyMedium)
+        Column {
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+            hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
     }
 }

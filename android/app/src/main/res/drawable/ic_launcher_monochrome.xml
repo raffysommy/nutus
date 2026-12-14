@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- A phone with a keyhole, and the signal it answers. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M41,31H55A5,5 0,0 1,60 36V72A5,5 0,0 1,55 77H41A5,5 0,0 1,36 72V36A5,5 0,0 1,41 31Z M45.6,53.39A5,5 0,1 1,50.4 53.39L51.6,62L44.4,62Z" />
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M65.54,50.46A5,5 0,0 1,65.54 57.54 M69.07,46.93A10,10 0,0 1,69.07 61.07" />
+</vector>

@@ -41,7 +41,7 @@ class AuditLog(private val context: Context) {
             nm.notify(
                 NOTIFICATION_ID,
                 Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                    .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
                     .setContentTitle(context.getString(R.string.totp_given_title, e.account))
                     .setContentText(context.getString(R.string.totp_given_text, e.laptop, e.origin))
                     .setAutoCancel(true)
@@ -70,7 +70,7 @@ class AuditLog(private val context: Context) {
             nm.notify(
                 NOTIFICATION_ID,
                 Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                    .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
                     .apply {
                         if (e.namespace != null) {
                             setContentTitle(context.getString(R.string.git_signed_title, e.key))
