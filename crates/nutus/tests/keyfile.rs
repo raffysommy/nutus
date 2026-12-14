@@ -70,9 +70,9 @@ fn ssh_keygen_formats() {
         "ed25519",
     );
     check(d, "p256", &["-t", "ecdsa", "-b", "256"], "", "ecdsa-p256");
-    check(d, "p384", &["-t", "ecdsa", "-b", "384"], "pw", "ecdsa-p384");
+    check(d, "p384", &["-t", "ecdsa", "-b", "384"], "pw-test", "ecdsa-p384");
     check(d, "p521", &["-t", "ecdsa", "-b", "521"], "", "ecdsa-p521");
-    check(d, "rsa", &["-t", "rsa", "-b", "2048"], "pw", "rsa");
+    check(d, "rsa", &["-t", "rsa", "-b", "2048"], "pw-test", "rsa");
     check(d, "rsa3072", &["-t", "rsa", "-b", "3072"], "", "rsa");
     check(
         d,
@@ -130,10 +130,10 @@ fn passphrase_and_format_errors() {
         d.path(),
         "enc-pem",
         &["-t", "rsa", "-b", "2048", "-m", "PEM"],
-        "pw",
+        "pw-test",
     ) {
         let text = std::fs::read(&path).unwrap();
-        let e = keyfile::parse(&text, || Ok(Zeroizing::new("pw".into()))).unwrap_err();
+        let e = keyfile::parse(&text, || Ok(Zeroizing::new("pw-test".into()))).unwrap_err();
         assert!(matches!(e, KeyFileError::EncryptedPem), "{e}");
     }
     assert!(matches!(
