@@ -10,13 +10,49 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use nutus_core::msg::{
+    FailureStatus, KeyInfo, ListKeys, Message, Purpose, TotpRequest, TotpResponse,
+};
+
 use crate::link::{Command, LinkStatus};
 
+/// How long a TOTP request may wait: the phone may ask its user first.
+pub const TOTP_LIMIT: Duration = Duration::from_secs(60);
+/// How long simpler requests may take.
+pub const REQUEST_LIMIT: Duration = Duration::from_secs(15);
+
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "cmd", rename_all = "lowercase")]
+#[serde(tag = "cmd", rename_all = "kebab-case")]
 pub enum Request {
     Ping,
     Status,
+    /// The phone's TOTP accounts.
+    TotpAccounts,
+    /// A TOTP code for a site. `account` (hex id) picks one when several
+    /// accounts list the origin.
+    Totp {
+        origin: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
+}
+
+/// A TOTP account as the phone reports it (no secret ever leaves the phone).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: String,
+    pub label: String,
+    pub origins: Vec<String>,
+}
+
+impl From<&KeyInfo> for Account {
+    fn from(k: &KeyInfo) -> Self {
+        Self {
+            id: hex::encode(&k.key_id),
+            label: k.label.clone(),
+            origins: k.totp_origins.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -56,6 +92,14 @@ pub struct Response {
     pub rtt_us: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
+    /// TOTP accounts (for `totp-accounts`, or when `totp` needs a choice).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<Vec<Account>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Seconds the code remains valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_for: Option<u32>,
 }
 
 impl Response {
@@ -120,6 +164,17 @@ async fn connection(
                 status: Some(Status::from(&*status.borrow())),
                 ..Response::default()
             },
+            Ok(Request::TotpAccounts) => match totp_accounts(&commands).await {
+                Ok(a) => Response {
+                    ok: true,
+                    accounts: Some(a),
+                    ..Response::default()
+                },
+                Err(e) => Response::err(e),
+            },
+            Ok(Request::Totp { origin, account }) => {
+                totp(&commands, &origin, account.as_deref()).await
+            }
             Ok(Request::Ping) => {
                 let (tx, rx) = oneshot::channel();
                 if commands.send(Command::Ping { reply: tx }).await.is_err() {
@@ -143,6 +198,99 @@ async fn connection(
         w.write_all(&out).await?;
     }
     Ok(())
+}
+
+/// Sends a message to the phone and waits for its response.
+async fn ask(
+    commands: &mpsc::Sender<Command>,
+    msg: Message,
+    limit: Duration,
+) -> Result<Message, String> {
+    let (tx, rx) = oneshot::channel();
+    commands
+        .send(Command::Request {
+            msg,
+            limit,
+            reply: tx,
+        })
+        .await
+        .map_err(|_| "daemon is shutting down".to_owned())?;
+    match tokio::time::timeout(limit + Duration::from_secs(1), rx).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(_)) => Err("request dropped".into()),
+        Err(_) => Err("timed out".into()),
+    }
+}
+
+async fn totp_accounts(commands: &mpsc::Sender<Command>) -> Result<Vec<Account>, String> {
+    let list = ListKeys {
+        purpose: Some(Purpose::Totp),
+    };
+    match ask(commands, Message::ListKeys(list), REQUEST_LIMIT).await? {
+        Message::Keys(k) => Ok(k
+            .keys
+            .iter()
+            .filter(|k| k.purpose == Purpose::Totp)
+            .map(Account::from)
+            .collect()),
+        other => Err(format!("unexpected response type {}", other.type_id())),
+    }
+}
+
+/// Picks the account for `origin` and asks the phone for a code. The phone
+/// checks the origin against the account's allow-list again.
+async fn totp(commands: &mpsc::Sender<Command>, origin: &str, account: Option<&str>) -> Response {
+    let origin = match nutus_core::totp::normalize_origin(origin) {
+        Ok(o) => o,
+        Err(e) => return Response::err(e),
+    };
+    let accounts = match totp_accounts(commands).await {
+        Ok(a) => a,
+        Err(e) => return Response::err(e),
+    };
+    let mut matching: Vec<Account> = accounts
+        .into_iter()
+        .filter(|a| a.origins.contains(&origin))
+        .collect();
+    if let Some(id) = account {
+        matching.retain(|a| a.id.eq_ignore_ascii_case(id));
+    }
+    let chosen = match matching.len() {
+        0 => return Response::err(format!("no TOTP account on the phone allows {origin}")),
+        1 => matching.remove(0),
+        _ => {
+            return Response {
+                error: Some("several accounts allow this site; choose one".into()),
+                accounts: Some(matching),
+                ..Response::default()
+            };
+        }
+    };
+    let Ok(account_id) = hex::decode(&chosen.id) else {
+        return Response::err("bad account id");
+    };
+    let req = Message::TotpRequest(TotpRequest { account_id, origin });
+    match ask(commands, req, TOTP_LIMIT).await {
+        Ok(Message::TotpResponse(TotpResponse::Code { code, valid_for })) => Response {
+            ok: true,
+            code: Some(code),
+            valid_for: Some(valid_for),
+            ..Response::default()
+        },
+        Ok(Message::TotpResponse(TotpResponse::Failure(f))) => {
+            let what = match f.status {
+                FailureStatus::Denied => "the phone refused",
+                FailureStatus::Timeout => "not approved on the phone in time",
+                _ => "the phone could not answer",
+            };
+            Response::err(match f.reason {
+                Some(r) => format!("{what}: {r}"),
+                None => what.to_owned(),
+            })
+        }
+        Ok(other) => Response::err(format!("unexpected response type {}", other.type_id())),
+        Err(e) => Response::err(e),
+    }
 }
 
 /// Sends one request to the daemon.

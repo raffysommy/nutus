@@ -30,6 +30,14 @@ pub enum NutusError {
     Vector(String),
     #[error("BLE link: {0}")]
     Link(String),
+    #[error("{0}")]
+    Totp(String),
+}
+
+impl From<nutus_core::totp::TotpError> for NutusError {
+    fn from(e: nutus_core::totp::TotpError) -> Self {
+        Self::Totp(e.to_string())
+    }
 }
 
 /// Raised by Kotlin's `KeystoreDh`.
@@ -652,4 +660,101 @@ mod test_laptop {
             Ok(msg::decode_envelope(&s.decrypt(&frame)?)?)
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// TOTP: the phone computes the HMAC in its Keystore; the rest is here.
+
+/// A parsed `otpauth://totp` URI. The secret goes straight into a Keystore
+/// HMAC key; the caller overwrites its copy afterwards.
+#[derive(uniffi::Record)]
+pub struct OtpauthInfo {
+    pub issuer: String,
+    pub account: String,
+    pub secret: Vec<u8>,
+    pub alg: msg::Alg,
+    pub digits: u32,
+    pub period: u32,
+}
+
+impl std::fmt::Debug for OtpauthInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtpauthInfo")
+            .field("issuer", &self.issuer)
+            .field("account", &self.account)
+            .field("secret", &"[redacted]")
+            .finish_non_exhaustive()
+    }
+}
+
+#[uniffi::export]
+pub fn parse_otpauth(uri: String) -> Result<OtpauthInfo, NutusError> {
+    let o = nutus_core::totp::parse_otpauth(&uri)?;
+    Ok(OtpauthInfo {
+        issuer: o.issuer.clone(),
+        account: o.account.clone(),
+        secret: o.secret.to_vec(),
+        alg: o.alg.clone(),
+        digits: o.digits,
+        period: o.period,
+    })
+}
+
+/// A base32 secret typed by the user.
+#[uniffi::export]
+pub fn decode_totp_secret(text: String) -> Result<Vec<u8>, NutusError> {
+    Ok(nutus_core::totp::decode_secret(&text)?.to_vec())
+}
+
+/// Which counter to sign at `unix_time` and how long its code stays valid.
+#[derive(Debug, uniffi::Record)]
+pub struct TotpTime {
+    pub counter: u64,
+    pub valid_for: u32,
+}
+
+#[uniffi::export]
+pub fn totp_code_time(unix_time: u64, period: u32) -> TotpTime {
+    let (counter, valid_for) = nutus_core::totp::code_time(unix_time, period);
+    TotpTime { counter, valid_for }
+}
+
+/// The HMAC message for a counter.
+#[uniffi::export]
+pub fn totp_counter_bytes(counter: u64) -> Vec<u8> {
+    nutus_core::totp::counter_bytes(counter).to_vec()
+}
+
+/// The code from the Keystore's HMAC.
+#[uniffi::export]
+pub fn totp_truncate(hmac: Vec<u8>, digits: u32) -> Result<String, NutusError> {
+    nutus_core::totp::truncate(&hmac, digits)
+        .ok_or_else(|| NutusError::InvalidArgument("HMAC or digits".into()))
+}
+
+#[uniffi::export]
+pub fn normalize_origin(text: String) -> Result<String, NutusError> {
+    Ok(nutus_core::totp::normalize_origin(&text)?)
+}
+
+#[uniffi::export]
+pub fn suggest_totp_origins(issuer: String) -> Vec<String> {
+    nutus_core::totp::suggest_origins(&issuer)
+}
+
+/// The TOTP approval policy.
+#[uniffi::export]
+pub fn totp_policy(facts: nutus_core::policy::TotpFacts) -> nutus_core::policy::Decision {
+    nutus_core::policy::totp(&facts)
+}
+
+/// Defaults the app shows and uses.
+#[uniffi::export]
+pub fn totp_codes_per_hour() -> u32 {
+    nutus_core::policy::TOTP_CODES_PER_HOUR
+}
+
+#[uniffi::export]
+pub fn unlock_window_secs() -> u64 {
+    nutus_core::policy::UNLOCK_WINDOW_SECS
 }

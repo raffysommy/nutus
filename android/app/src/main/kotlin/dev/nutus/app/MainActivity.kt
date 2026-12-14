@@ -50,6 +50,8 @@ import dev.nutus.app.service.NutusService
 import dev.nutus.app.service.PairingUi
 import dev.nutus.app.service.UiState
 import dev.nutus.core.link.PairedLaptop
+import dev.nutus.core.parseOtpauth
+import dev.nutus.core.proto.Alg
 import java.text.DateFormat
 import java.util.Date
 
@@ -69,6 +71,18 @@ class MainActivity : ComponentActivity() {
         result.contents?.let { NutusService.pair(this, it) }
     }
 
+    private val scanTotp = registerForActivityResult(ScanContract()) { result ->
+        val text = result.contents ?: return@registerForActivityResult
+        try {
+            val o = parseOtpauth(text)
+            val label = listOf(o.issuer, o.account).filter { it.isNotBlank() }.joinToString(": ")
+            draft = TotpDraft(label, o.issuer, o.alg, o.digits.toInt(), o.period.toInt(), o.secret)
+        } catch (e: Exception) {
+            Nutus.update { it.copy(error = "Not an authenticator setup code: ${e.message}") }
+        }
+    }
+
+    private var draft by mutableStateOf<TotpDraft?>(null)
     private var permissionsOk by mutableStateOf(false)
     private var batteryOk by mutableStateOf(false)
 
@@ -102,6 +116,16 @@ class MainActivity : ComponentActivity() {
             ScanOptions()
                 .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                 .setPrompt(getString(R.string.scan_prompt))
+                .setBeepEnabled(false)
+                .setOrientationLocked(false),
+        )
+    }
+
+    private fun startTotpScan() {
+        scanTotp.launch(
+            ScanOptions()
+                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt(getString(R.string.totp_scan_prompt))
                 .setBeepEnabled(false)
                 .setOrientationLocked(false),
         )
@@ -175,6 +199,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            TotpSection(
+                s,
+                onScan = ::startTotpScan,
+                onManual = { draft = TotpDraft("", "", Alg.HmacSha1, 6, 30, null) },
+            )
+
             if (BuildConfig.DEBUG) {
                 OutlinedButton(onClick = {
                     startActivity(Intent(this@MainActivity, dev.nutus.app.spike.SpikeActivity::class.java))
@@ -193,6 +223,7 @@ class MainActivity : ComponentActivity() {
                 dismissButton = { TextButton(onClick = { Nutus.service?.decide(false) }) { Text(getString(R.string.reject)) } },
             )
         }
+        draft?.let { d -> EnrolDialog(d) { draft = null } }
         forgetting?.let { l ->
             AlertDialog(
                 onDismissRequest = { forgetting = null },

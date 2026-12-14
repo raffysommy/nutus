@@ -59,3 +59,8 @@ fn tampered_frames_fail() {
     let (_, s1) = session::SessionInitiator::start(&a, &b.peer_keys()).unwrap();
     assert!(session::SessionResponder::accept(&b, &c.peer_keys(), &s1).is_err());
 }
+
+#[test]
+fn totp() {
+    assert!(run("totp.json") >= 40);
+}

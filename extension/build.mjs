@@ -4,13 +4,12 @@ import { build } from "esbuild";
 import { copyFile, mkdir } from "node:fs/promises";
 
 await mkdir("dist", { recursive: true });
-await build({
-  entryPoints: ["src/background.ts"],
-  bundle: true,
-  format: "esm",
-  target: "es2022",
-  outfile: "dist/background.js",
-  legalComments: "inline",
-});
-await copyFile("manifest.json", "dist/manifest.json");
+const common = { bundle: true, target: "es2022", legalComments: "inline" };
+// The background script is a module; content and popup scripts are classic.
+await build({ ...common, entryPoints: ["src/background.ts"], format: "esm", outfile: "dist/background.js" });
+await build({ ...common, entryPoints: ["src/content.ts"], format: "iife", outfile: "dist/content.js" });
+await build({ ...common, entryPoints: ["src/popup.ts"], format: "iife", outfile: "dist/popup.js" });
+for (const f of ["manifest.json", "src/popup.html"]) {
+  await copyFile(f, `dist/${f.replace("src/", "")}`);
+}
 console.log("built dist/");

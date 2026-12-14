@@ -67,6 +67,11 @@ abstract class CargoNdkTask @Inject constructor(private val exec: ExecOperations
     @get:Internal abstract val workDir: DirectoryProperty
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
+    // Gradle does not see the Rust sources; cargo decides what is stale.
+    init {
+        outputs.upToDateWhen { false }
+    }
+
     @TaskAction
     fun run() {
         exec.exec {

@@ -6,6 +6,8 @@
 #[cfg(target_os = "linux")]
 pub mod agent;
 pub mod ble;
+#[cfg(target_os = "linux")]
+pub mod discovery;
 pub mod loopback;
 
 use async_trait::async_trait;

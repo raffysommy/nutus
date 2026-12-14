@@ -93,9 +93,7 @@ pub async fn run<F>(
             tokio::select! {
                 r = &mut attempt => break Some(r),
                 cmd = commands.recv() => match cmd {
-                    Some(Command::Ping { reply }) => {
-                        let _ = reply.send(Err("no phone connected".into()));
-                    }
+                    Some(cmd) => cmd.refuse("no phone connected"),
                     None => return,
                 },
                 // Re-read the pairings now and then while nothing is paired.
@@ -153,9 +151,7 @@ async fn idle(commands: &mut mpsc::Receiver<Command>, dur: Duration) -> bool {
         tokio::select! {
             () = &mut end => return true,
             cmd = commands.recv() => match cmd {
-                Some(Command::Ping { reply }) => {
-                    let _ = reply.send(Err("no phone connected".into()));
-                }
+                Some(cmd) => cmd.refuse("no phone connected"),
                 None => return false,
             },
         }

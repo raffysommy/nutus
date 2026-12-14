@@ -12,6 +12,8 @@ pub mod base45;
 pub mod ble;
 pub mod hybrid;
 pub mod msg;
+pub mod policy;
+pub mod totp;
 #[cfg(feature = "test-vectors")]
 pub mod vectors;
 

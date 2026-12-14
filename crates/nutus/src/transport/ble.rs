@@ -43,19 +43,15 @@ pub async fn adapter() -> Result<Adapter, TransportError> {
 
 /// Scans until a phone advertises service data whose tag `pick` accepts;
 /// returns the peripheral and what `pick` returned. `pick` is called with
-/// each advertised tag and may change over time (tags rotate).
+/// each advertised tag and may change over time (tags rotate). The scan is
+/// returned still running: stop it after connecting.
 pub async fn find<T>(
     adapter: &Adapter,
     mut pick: impl FnMut(&[u8]) -> Option<T>,
-) -> Result<(Peripheral, T), TransportError> {
+) -> Result<(Peripheral, T, Scan), TransportError> {
     let service = uuid(ble::SERVICE_UUID);
     let mut events = adapter.events().await.map_err(io)?;
-    // No UUID filter: the phone advertises service data only, and not every
-    // stack matches service data against a UUID filter.
-    adapter
-        .start_scan(ScanFilter::default())
-        .await
-        .map_err(io)?;
+    let scan = Scan::start(adapter).await?;
     let found = async {
         while let Some(ev) = events.next().await {
             let (id, data) = match ev {
@@ -72,9 +68,67 @@ pub async fn find<T>(
         Err(TransportError::Closed)
     }
     .await;
-    let _ = adapter.stop_scan().await;
-    let (id, t) = found?;
-    Ok((adapter.peripheral(&id).await.map_err(io)?, t))
+    let (id, t) = match found {
+        Ok(f) => f,
+        Err(e) => {
+            scan.stop(adapter).await;
+            return Err(e);
+        }
+    };
+    match adapter.peripheral(&id).await {
+        Ok(p) => Ok((p, t, scan)),
+        Err(e) => {
+            scan.stop(adapter).await;
+            Err(io(e))
+        }
+    }
+}
+
+/// A running scan: LE-only discovery through BlueZ on Linux (see
+/// `transport::discovery`), btleplug's own scan elsewhere or as a fallback.
+///
+/// [`find`] leaves it running: stop it once the connection is up. With
+/// discovery stopped, BlueZ 5.72's `Connect` to the bonded phone was seen to
+/// hang (its bearer choice can fall on BR/EDR once a BR/EDR connection was
+/// seen); during LE discovery it connects over LE in about a second.
+#[derive(Debug)]
+pub enum Scan {
+    #[cfg(target_os = "linux")]
+    Le(super::discovery::LeDiscovery),
+    Btleplug,
+}
+
+impl Scan {
+    async fn start(adapter: &Adapter) -> Result<Self, TransportError> {
+        #[cfg(target_os = "linux")]
+        {
+            let info = adapter.adapter_info().await.map_err(io)?;
+            if let Some(hci) = super::discovery::adapter_name(&info) {
+                match super::discovery::LeDiscovery::start(hci).await {
+                    Ok(d) => return Ok(Self::Le(d)),
+                    Err(e) => tracing::debug!("LE discovery: {e}; using btleplug's scan"),
+                }
+            }
+        }
+        // No UUID filter: the phone advertises service data only, and not
+        // every stack matches service data against a UUID filter.
+        adapter
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(io)?;
+        Ok(Self::Btleplug)
+    }
+
+    /// Stops the scan.
+    pub async fn stop(self, adapter: &Adapter) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Le(d) => d.stop().await,
+            Self::Btleplug => {
+                let _ = adapter.stop_scan().await;
+            }
+        }
+    }
 }
 
 /// A connected phone.
@@ -97,6 +151,10 @@ impl std::fmt::Debug for BleLink {
 
 /// Limit for connecting and discovering services.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long to wait for the phone to announce its service with Service
+/// Changed when the cached database lacks it.
+const SERVICE_CHANGED_WAIT: Duration = Duration::from_secs(12);
 
 impl BleLink {
     /// Connects, finds the characteristics and subscribes to `tx`. The first
@@ -150,6 +208,21 @@ impl BleLink {
             .await
             .map_err(io)?;
         tracing::debug!(services = p.services().len(), "services discovered");
+        // A bonded phone's GATT database comes from BlueZ's cache, which can
+        // predate the app registering its service. The phone then registers
+        // it again (protocol/ble.md), and Service Changed makes BlueZ
+        // rediscover: wait for that rather than drop the connection.
+        let service = uuid(ble::SERVICE_UUID);
+        let deadline = tokio::time::Instant::now() + SERVICE_CHANGED_WAIT;
+        while !p.services().iter().any(|s| s.uuid == service)
+            && tokio::time::Instant::now() < deadline
+        {
+            tracing::debug!("service not in the GATT cache yet; waiting for Service Changed");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            p.discover_services_with_timeout(CONNECT_TIMEOUT)
+                .await
+                .map_err(io)?;
+        }
         let chars = p.characteristics();
         let find = |u: &str| {
             let u = uuid(u);
@@ -299,7 +372,7 @@ impl Connector for BleConnector {
         &self,
         targets: &[Target],
     ) -> Result<(usize, Box<dyn Transport>), TransportError> {
-        let (p, i) = find(&self.adapter, |tag| {
+        let (p, i, scan) = find(&self.adapter, |tag| {
             let now = crate::channel::now();
             targets
                 .iter()
@@ -307,8 +380,9 @@ impl Connector for BleConnector {
         })
         .await?;
         tracing::debug!(phone = targets[i].pairing.phone_name, "found phone");
-        let link = BleLink::open(&self.adapter, p).await?;
-        Ok((i, Box::new(link)))
+        let link = BleLink::open(&self.adapter, p).await;
+        scan.stop(&self.adapter).await;
+        Ok((i, Box::new(link?)))
     }
 }
 

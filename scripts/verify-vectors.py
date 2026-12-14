@@ -13,11 +13,14 @@ them with unrelated libraries:
   - Noise: noiseprotocol (pure-Python Noise, BLAKE2s/ChaChaPoly/25519)
   - HKDF-SHA256, HMAC-SHA256, base45 and BLE fragmentation: the standard
     library and code written here from the specs (RFC 9285, protocol/ble.md)
+  - TOTP: hmac/hashlib, base64.b32decode and urllib.parse, with truncation,
+    timing and origin rules written here from RFC 4226/6238 and DESIGN.md
 
 Usage: python3 scripts/verify-vectors.py [protocol-dir]
 Requirements: scripts/requirements-vectors.txt
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -26,6 +29,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 import cbor2
@@ -359,6 +363,99 @@ def verify_ble(protocol):
         check(tag.hex() == v["tag"], "ble: pairing adv tag")
 
 
+# --- TOTP -----------------------------------------------------------------
+
+HASHES = {"hmac-sha1": hashlib.sha1, "hmac-sha256": hashlib.sha256, "hmac-sha512": hashlib.sha512}
+
+
+def hotp(key, alg, counter, digits):
+    mac = hmac.new(key, counter.to_bytes(8, "big"), HASHES[alg]).digest()
+    off = mac[-1] & 0x0F
+    value = int.from_bytes(mac[off:off + 4], "big") & 0x7FFFFFFF
+    return mac, str(value % 10 ** digits).zfill(digits)
+
+
+def otpauth(uri):
+    """Parses an otpauth URI (Key Uri Format); returns (fields, error)."""
+    parts = urllib.parse.urlsplit(uri.strip())
+    if parts.scheme.lower() != "otpauth" or parts.netloc.lower() != "totp":
+        return None, "not-totp"
+    raw_label = parts.path[1:]
+    if re.search(r"%(?![0-9A-Fa-f]{2})", raw_label + "&" + parts.query):
+        return None, "bad-encoding"
+    label = urllib.parse.unquote_plus(raw_label, errors="strict")
+    issuer, account = label.split(":", 1) if ":" in label else ("", label)
+    q = {k.lower(): v for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)}
+    fields = {"issuer": q.get("issuer", issuer).strip(), "account": account.strip(),
+              "alg": "hmac-sha1", "digits": 6, "period": 30}
+    secret = q.get("secret")
+    if secret is not None:
+        cleaned = re.sub(r"[ =-]", "", secret).upper()
+        if not re.fullmatch(r"[A-Z2-7]*", cleaned):
+            return None, "bad-secret"
+        decoded = base64.b32decode(cleaned + "=" * (-len(cleaned) % 8))
+        if len(decoded) < 10:
+            return None, "bad-secret"
+        fields["secret"] = decoded.hex()
+    if "algorithm" in q:
+        alg = {"SHA1": "hmac-sha1", "SHA256": "hmac-sha256", "SHA512": "hmac-sha512"}.get(q["algorithm"].upper())
+        if alg is None:
+            return None, "bad-algorithm"
+        fields["alg"] = alg
+    if "digits" in q:
+        if not q["digits"].isdigit() or not 6 <= int(q["digits"]) <= 8:
+            return None, "bad-digits"
+        fields["digits"] = int(q["digits"])
+    if "period" in q:
+        if not q["period"].isdigit() or not 1 <= int(q["period"]) <= 300:
+            return None, "bad-period"
+        fields["period"] = int(q["period"])
+    if "secret" not in fields:
+        return None, "bad-secret"
+    return fields, None
+
+
+def origin(text):
+    """Serialised https origin (lower-case host, no default port), or None."""
+    t = text.strip()
+    if "://" in t:
+        scheme, _, t = t.partition("://")
+        if scheme.lower() != "https":
+            return None
+    t = t[:-1] if t.endswith("/") else t
+    if not t or any(c in t for c in "/?#@\\"):
+        return None
+    host, port = t, None
+    if ":" in t:
+        host, p = t.rsplit(":", 1)
+        if not p.isdigit() or int(p) > 65535:
+            return None
+        port = None if int(p) == 443 else int(p)
+    host = host.lower()
+    label = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)")
+    if len(host) > 253 or "." not in host or not all(label.fullmatch(x) for x in host.split(".")):
+        return None
+    return f"https://{host}" + (f":{port}" if port else "")
+
+
+def verify_totp(protocol):
+    data = json.loads((protocol / "vectors" / "totp.json").read_text())
+    for v in data["hotp"]:
+        mac, code = hotp(h(v["secret"]), v["alg"], v["counter"], v["digits"])
+        check(mac.hex() == v["hmac"] and code == v["code"], f"totp: {v['name']}")
+    for v in data["code_time"]:
+        p, t = v["period"], v["unix_time"]
+        counter, left = t // p, p - t % p
+        if left < 5:
+            counter, left = counter + 1, left + p
+        check((counter, left) == (v["counter"], v["valid_for"]), f"totp: code time at {t}")
+    for v in data["otpauth"]:
+        fields, err = otpauth(v["uri"])
+        check(fields == v.get("parsed") and err == v.get("error"), f"totp: {v['uri']}: {fields} {err}")
+    for v in data["origins"]:
+        check(origin(v["input"]) == v["origin"], f"totp: origin {v['input']}")
+
+
 def main():
     protocol = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.parent / "protocol"
     verify_cbor(protocol)
@@ -367,6 +464,7 @@ def main():
         for v in json.loads((protocol / "vectors" / f).read_text())["vectors"]:
             fn(v)
     verify_ble(protocol)
+    verify_totp(protocol)
     print(f"{CHECKED} checks, {len(FAILURES)} failures")
     return 1 if FAILURES else 0
 

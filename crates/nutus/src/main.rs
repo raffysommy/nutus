@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `nutus`: one binary, dispatched by argv[0] to the daemon/CLI, the
 //! `gpg.program` shim (`nutus-gpg`) and the native messaging host
-//! (`nutus-native-host`). The shim and the host arrive in later phases.
+//! (`nutus-native-host`). The shim arrives in a later phase.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -68,18 +68,59 @@ enum Cmd {
     List,
     /// Forget a paired phone (by name or id prefix).
     Unpair { phone: String },
+    /// TOTP codes from the phone.
+    Totp {
+        #[command(subcommand)]
+        cmd: TotpCmd,
+    },
+    /// Install the native messaging host for the browser extension
+    /// (Chrome, Chromium, Brave, Firefox).
+    SetupBrowser {
+        /// Remove the host and its manifests instead.
+        #[arg(long)]
+        remove: bool,
+        /// Also allow this Chromium extension id (for example a build
+        /// installed from a store, whose id differs).
+        #[arg(long = "chrome-extension-id")]
+        chrome_ids: Vec<String>,
+    },
+    /// Run the browser's native messaging host on stdio (normally started by
+    /// the browser through the `nutus-native-host` link).
+    NativeHost {
+        /// Arguments the browser passes (caller origin, manifest path).
+        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        _browser_args: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TotpCmd {
+    /// List the phone's TOTP accounts and the sites each is allowed on.
+    List,
+    /// Get a code for a site, as the browser extension would.
+    Code {
+        /// Origin, for example https://login.microsoftonline.com
+        origin: String,
+        /// Account id (from `nutus totp list`) when several match.
+        #[arg(long)]
+        account: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
     let argv0 = std::env::args().next().unwrap_or_default();
-    match personality(&argv0) {
-        Personality::Cli => {}
-        Personality::Gpg | Personality::NativeHost => {
+    let cli = match personality(&argv0) {
+        Personality::Cli => Cli::parse(),
+        Personality::NativeHost => Cli {
+            command: Cmd::NativeHost {
+                _browser_args: std::env::args().skip(1).collect(),
+            },
+        },
+        Personality::Gpg => {
             eprintln!("{argv0}: not implemented in this release");
             return ExitCode::from(2);
         }
-    }
-    let cli = Cli::parse();
+    };
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("NUTUS_LOG")
@@ -160,6 +201,10 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
             }
             Ok(())
         }
+        Cmd::Totp { cmd } => totp(&paths, cmd).await,
+        Cmd::SetupBrowser { remove, chrome_ids } => setup_browser(remove, &chrome_ids),
+        // Messages go to the browser on stdout: nothing else may be printed there.
+        Cmd::NativeHost { .. } => Ok(nutus::native_host::run(&paths.socket()).await?),
         Cmd::Unpair { phone } => {
             let mut store = blocking(move || Store::open(paths)).await??;
             match blocking(move || store.remove_pairing(&phone)).await?? {
@@ -175,6 +220,69 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
             }
         }
     }
+}
+
+async fn totp(paths: &Paths, cmd: TotpCmd) -> Result<(), Error> {
+    let req = match &cmd {
+        TotpCmd::List => Request::TotpAccounts,
+        TotpCmd::Code { origin, account } => Request::Totp {
+            origin: origin.clone(),
+            account: account.clone(),
+        },
+    };
+    let r = api::call(&paths.socket(), &req).await?;
+    if let Some(accounts) = &r.accounts {
+        if accounts.is_empty() {
+            println!("no TOTP accounts on the phone; add one in the app");
+        }
+        for a in accounts {
+            println!(
+                "{}  {}  {}",
+                &a.id[..8.min(a.id.len())],
+                a.label,
+                a.origins.join(", ")
+            );
+        }
+    }
+    if !r.ok {
+        return Err(r.error.unwrap_or_default().into());
+    }
+    if let Some(code) = r.code {
+        println!("{code}  (valid for {} s)", r.valid_for.unwrap_or_default());
+    }
+    Ok(())
+}
+
+fn setup_browser(remove: bool, chrome_ids: &[String]) -> Result<(), Error> {
+    use nutus::browser;
+    let dirs = directories::ProjectDirs::from("", "", "nutus").ok_or("no home directory")?;
+    let base = directories::BaseDirs::new().ok_or("no home directory")?;
+    let host = dirs.data_dir().join("nutus-native-host");
+    if remove {
+        for p in browser::uninstall(base.home_dir(), &host)? {
+            println!("removed {}", p.display());
+        }
+        return Ok(());
+    }
+    for id in chrome_ids {
+        if id.len() != 32 || !id.bytes().all(|c| (b'a'..=b'p').contains(&c)) {
+            return Err(format!("not a Chromium extension id: {id}").into());
+        }
+    }
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let r = browser::install(base.home_dir(), &host, &exe, chrome_ids)?;
+    println!("native host: {} -> {}", r.host.display(), exe.display());
+    for (b, p) in &r.written {
+        println!("{b}: {}", p.display());
+    }
+    if !r.skipped.is_empty() {
+        println!(
+            "not installed (browser not found): {}",
+            r.skipped.join(", ")
+        );
+    }
+    println!("Now load the nutus extension and enable it on your sites from its toolbar button.");
+    Ok(())
 }
 
 /// Runs blocking work (keyring, files) off the async threads.
@@ -239,14 +347,16 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
     .await
     .map_err(|e| format!("cannot register the Bluetooth pairing agent: {e}"))?;
     let want = offer.adv_tag();
-    let (peripheral, ()) = tokio::time::timeout(
+    let (peripheral, (), scan) = tokio::time::timeout(
         pairing::PAIRING_TIMEOUT,
         ble::find(&adapter, |tag| (tag == want).then_some(())),
     )
     .await
     .map_err(|_| "no phone came; scan the code within two minutes")??;
     println!("Found the phone; connecting. Accept the Bluetooth pairing request if one appears.");
-    let link = ble::BleLink::open(&adapter, peripheral).await?;
+    let link = ble::BleLink::open(&adapter, peripheral).await;
+    scan.stop(&adapter).await;
+    let link = link?;
     let paired = pairing::respond(&identity, &offer, &link, |info| async move {
         println!(
             "Phone \"{}\" (key {}) wants to pair.",

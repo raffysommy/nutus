@@ -2,9 +2,11 @@
 //! Library half of the `nutus` binary, so integration tests can reach it.
 
 pub mod api;
+pub mod browser;
 pub mod channel;
 pub mod daemon;
 pub mod link;
+pub mod native_host;
 pub mod pairing;
 pub mod store;
 pub mod transport;
