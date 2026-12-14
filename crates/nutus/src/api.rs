@@ -168,6 +168,11 @@ async fn connection(
                 status: Some(Status::from(&*status.borrow())),
                 ..Response::default()
             },
+            // TOTP is Bluetooth-only (the phone refuses it over ntfy): say so
+            // here rather than spend a push message.
+            Ok(Request::TotpAccounts | Request::Totp { .. }) if !status.borrow().connected => {
+                Response::err(TOTP_NEEDS_BLE)
+            }
             Ok(Request::TotpAccounts) => match totp_accounts(&commands).await {
                 Ok(a) => Response {
                     ok: true,
@@ -225,6 +230,10 @@ pub(crate) async fn ask(
         Err(_) => Err("timed out".into()),
     }
 }
+
+/// The error for TOTP requests while the phone is not connected over BLE.
+pub const TOTP_NEEDS_BLE: &str =
+    "TOTP codes need the phone nearby: they are sent over Bluetooth only, never over ntfy";
 
 async fn totp_accounts(commands: &mpsc::Sender<Command>) -> Result<Vec<Account>, String> {
     let list = ListKeys {

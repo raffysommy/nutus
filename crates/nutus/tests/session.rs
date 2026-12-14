@@ -281,6 +281,7 @@ async fn daemon_reconnects_after_30_minutes_off() {
     let target = Target {
         pairing: r.pairing.clone(),
         adv_key: zeroize::Zeroizing::new(r.phone.adv_key.clone()),
+        pairing_key: zeroize::Zeroizing::new(vec![0; 32]),
     };
     let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
     let (st_tx, st_rx) = watch::channel(LinkStatus::default());
@@ -296,6 +297,7 @@ async fn daemon_reconnects_after_30_minutes_off() {
             &st_tx,
             &Timing::default(),
             &Backoff::default(),
+            None,
         )
         .await;
     });

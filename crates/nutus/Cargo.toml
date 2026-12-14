@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64ct.workspace = true
 btleplug.workspace = true
 bytes.workspace = true
 clap.workspace = true
@@ -19,6 +20,8 @@ hex.workspace = true
 keyring.workspace = true
 nutus-core.workspace = true
 qrcode.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

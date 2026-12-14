@@ -57,4 +57,6 @@ dependencies {
     // QR scanning without Google Play Services; core pinned to the current release.
     implementation(libs.zxing.embedded)
     implementation(libs.zxing.core)
+    // UnifiedPush (Apache-2.0), no Google Play Services: wakes the app for ntfy requests.
+    implementation(libs.unifiedpush.connector)
 }

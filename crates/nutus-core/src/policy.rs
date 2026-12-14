@@ -97,7 +97,14 @@ pub struct SshFacts {
     /// Signatures this phone made in the past 10 minutes (all keys).
     pub signs_last_10_min: u32,
     pub paused: bool,
+    /// Seconds since the user approved this key for this verified host over
+    /// ntfy, if ever.
+    pub since_host_approval: Option<u64>,
 }
+
+/// After an approval over ntfy, the same key and verified host are allowed
+/// for this long (DESIGN.md: "Biometric, then a 5-minute window for that host").
+pub const SSH_NTFY_WINDOW_SECS: u64 = 300;
 
 /// SSH authentication (DESIGN.md, "Approval policy"):
 ///
@@ -109,7 +116,8 @@ pub struct SshFacts {
 ///   verified host key and hops.
 /// - Known host over BLE: automatic if the phone was unlocked within the
 ///   window (window keys: the Keystore enforces the same hour), else ask.
-/// - Known host over ntfy: ask.
+/// - Known host over ntfy: automatic within 5 minutes of an approval for
+///   this key and host, else ask (biometric).
 #[must_use]
 pub fn ssh(f: &SshFacts) -> Decision {
     use crate::msg::Protection;
@@ -136,6 +144,11 @@ pub fn ssh(f: &SshFacts) -> Decision {
         return ask("forwarded agent");
     }
     if f.via != Via::Ble {
+        if f.since_host_approval
+            .is_some_and(|s| s <= SSH_NTFY_WINDOW_SECS)
+        {
+            return Decision::Allow;
+        }
         return ask("phone away");
     }
     match f.since_unlock {
@@ -342,7 +355,64 @@ mod tests {
             unlock_window: UNLOCK_WINDOW_SECS,
             signs_last_10_min: 0,
             paused: false,
+            since_host_approval: None,
         }
+    }
+
+    #[test]
+    fn ssh_over_ntfy() {
+        let away = SshFacts {
+            via: Via::Ntfy,
+            ..ssh_facts()
+        };
+        let ask = |f: SshFacts| matches!(ssh(&f), Decision::Ask { .. });
+        assert!(ask(away.clone()));
+        // An approval for this key and host opens 5 minutes.
+        for (s, allowed) in [(0, true), (300, true), (301, false)] {
+            let f = SshFacts {
+                since_host_approval: Some(s),
+                ..away.clone()
+            };
+            assert_eq!(ssh(&f) == Decision::Allow, allowed, "{s}");
+        }
+        // Not for new hosts, forwarded agents, per-use keys, paused, or over the limit.
+        for f in [
+            SshFacts {
+                known_host: Some(false),
+                ..away.clone()
+            },
+            SshFacts {
+                known_host: None,
+                ..away.clone()
+            },
+            SshFacts {
+                forwarded: true,
+                ..away.clone()
+            },
+            SshFacts {
+                protection: crate::msg::Protection::PerUse,
+                ..away.clone()
+            },
+            SshFacts {
+                paused: true,
+                ..away.clone()
+            },
+            SshFacts {
+                signs_last_10_min: 200,
+                ..away.clone()
+            },
+        ] {
+            assert!(ask(SshFacts {
+                since_host_approval: Some(1),
+                ..f
+            }));
+        }
+        // The window is ntfy's: over BLE the unlock rule still applies.
+        assert!(ask(SshFacts {
+            since_host_approval: Some(1),
+            since_unlock: None,
+            ..ssh_facts()
+        }));
     }
 
     #[test]

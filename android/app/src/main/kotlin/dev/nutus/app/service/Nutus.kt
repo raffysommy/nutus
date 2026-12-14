@@ -32,6 +32,9 @@ data class UiState(
     val sshKeys: List<SshKey> = emptyList(),
     /** Kill switch: automatic approvals paused. */
     val paused: Boolean = false,
+    /** Away from Bluetooth: push distributor chosen, and laptops with an endpoint (pairing id hex). */
+    val pushReady: Boolean = false,
+    val pushEndpoints: Set<String> = emptySet(),
 )
 
 /** Process-wide link state, shared by the service and the UI. */
@@ -43,4 +46,15 @@ object Nutus {
     var service: NutusService? = null
 
     fun update(f: (UiState) -> UiState) = _state.update(f)
+
+    private val pendingPushes = mutableListOf<Pair<String, ByteArray>>()
+
+    /** Keeps a push that arrived before the service ran (it checks freshness). */
+    @Synchronized
+    fun queuePush(instance: String, frame: ByteArray) {
+        if (pendingPushes.size < 16) pendingPushes += instance to frame
+    }
+
+    @Synchronized
+    fun takePendingPushes(): List<Pair<String, ByteArray>> = pendingPushes.toList().also { pendingPushes.clear() }
 }

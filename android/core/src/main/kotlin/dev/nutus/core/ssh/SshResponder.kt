@@ -109,6 +109,12 @@ class SshView(
     val why: String,
     /** Trust always may be offered (app-policy key, verified, not forwarded). */
     val canTrust: Boolean,
+    /**
+     * The request came over ntfy (phone away). For a new host, a forwarded
+     * agent or an unknown destination, the user confirms the fingerprint
+     * explicitly then.
+     */
+    val away: Boolean = false,
 )
 
 /** The user's answer. */
@@ -177,6 +183,9 @@ class SshResponder(
         return signed.size
     }
 
+    /** Last approval of an SSH login, per laptop, key and verified host (unix seconds). */
+    private val hostApproved = HashMap<String, Long>()
+
     /** Last approval of a Git signature, per laptop and key (unix seconds). */
     private val gitApproved = HashMap<String, Long>()
 
@@ -205,6 +214,9 @@ class SshResponder(
         val dest = check.destination
         val known = dest?.let { d -> key.knownHosts.any { it.fingerprint == d.fingerprint } }
         val trusted = dest != null && key.knownHosts.any { it.fingerprint == dest.fingerprint && it.trusted }
+        val hostSlot = dest?.let { laptop.idHex + ":" + key.idHex + ":" + it.fingerprint }
+        val sinceHostApproval = hostSlot?.let { h -> synchronized(this) { hostApproved[h] } }
+            ?.let { (now() - it).coerceAtLeast(0) }
         val facts = SshFacts(
             via = via,
             protection = key.protection,
@@ -215,6 +227,7 @@ class SshResponder(
             unlockWindow = unlockWindow().toULong(),
             signsLast10Min = signsLast10Min().toUInt(),
             paused = paused(),
+            sinceHostApproval = sinceHostApproval?.toULong(),
         )
         val view = { why: String ->
             SshView(
@@ -227,6 +240,7 @@ class SshResponder(
                 reported = req.reported,
                 why = why,
                 canTrust = key.protection == Protection.AppPolicy && dest != null && check.hops.isEmpty(),
+                away = via != Via.BLE,
             )
         }
         val event = { outcome: String, why: String? ->
@@ -238,6 +252,7 @@ class SshResponder(
                 when {
                     ok == true && approval != null -> {
                         if (dest != null) remember(key, dest, approval.trustAlways)
+                        if (hostSlot != null) synchronized(this) { hostApproved[hostSlot] = now() }
                         sign(key, req, approval.authenticated, reply, retry = null) { o, w -> event(o, w ?: why) }
                     }
                     ok == false -> {

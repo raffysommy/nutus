@@ -409,6 +409,9 @@ fn encode_body(msg: &Message) -> Result<Value> {
             m.uint(0, h.version)
                 .text(1, &h.name)
                 .put(2, texts_value(&h.capabilities));
+            if let Some(e) = &h.push_endpoint {
+                m.text(3, e);
+            }
             m.finish()
         }
         Message::Ping | Message::Pong => empty_map(),
@@ -496,6 +499,7 @@ fn decode_body(type_id: u64, id: &[u8], body: &Value) -> Result<Message> {
                 version: r.uint(0)?,
                 name: r.text(1)?,
                 capabilities: r.texts(2, r.array(2)?)?,
+                push_endpoint: r.opt_text(3)?,
             })
         }
         3 | 4 => {

@@ -96,6 +96,7 @@ hello-ack = {
   0 => uint,                 ; version chosen
   1 => tstr,                 ; device name
   2 => [* tstr],             ; capabilities
+  ? 3 => tstr,               ; phone's UnifiedPush endpoint for this pairing (ntfy.md)
 }
 
 list-keys = {

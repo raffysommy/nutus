@@ -29,6 +29,11 @@ fn handshake_session() {
 }
 
 #[test]
+fn ntfy() {
+    assert_eq!(run("ntfy.json"), 2 + 9 + 12);
+}
+
+#[test]
 fn ble() {
     assert!(run("ble.json") >= 15);
 }

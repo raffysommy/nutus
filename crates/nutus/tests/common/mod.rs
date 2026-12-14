@@ -30,6 +30,8 @@ pub struct FakePhone {
     pub ssh_seen: std::sync::Mutex<Vec<nutus_core::ssh::AuthCheck>>,
     /// What each SSHSIG sign request was verified to be.
     pub sshsig_seen: std::sync::Mutex<Vec<nutus_core::ssh::SshsigCheck>>,
+    /// The UnifiedPush endpoint reported in HelloAck.
+    pub push_endpoint: std::sync::Mutex<Option<String>>,
 }
 
 /// What a phone-side run saw.
@@ -102,6 +104,57 @@ impl FakePhone {
         SignResponse::Signature { signature: ssh }
     }
 
+    /// The answer to a request, as the phone gives it over BLE or (`ntfy`)
+    /// over ntfy, where TOTP and key import are refused.
+    pub fn answer(&self, m: &Message, served: &mut Served, ntfy: bool) -> Option<Message> {
+        let not_over_ntfy = || {
+            Some(Failure {
+                status: FailureStatus::Denied,
+                reason: Some("not over ntfy".into()),
+            })
+        };
+        Some(match m {
+            Message::Ping => {
+                served.pings += 1;
+                Message::Pong
+            }
+            Message::ListKeys(l) => Message::Keys(Keys {
+                keys: self
+                    .totp
+                    .iter()
+                    .map(|(k, _)| k.clone())
+                    .chain(self.ssh.iter().map(|(k, _)| k.clone()))
+                    .filter(|k| l.purpose.as_ref().is_none_or(|p| *p == k.purpose))
+                    .collect(),
+            }),
+            Message::TotpRequest(_) if ntfy => {
+                Message::TotpResponse(TotpResponse::Failure(not_over_ntfy()?))
+            }
+            Message::TotpRequest(t) => Message::TotpResponse(self.totp_code(t, served)),
+            Message::SignRequest(r) => Message::SignResponse(self.ssh_sign(r)),
+            _ => return None,
+        })
+    }
+
+    /// The phone's handling of one ntfy request frame from `laptop`: the
+    /// response frame, or `None` if it is refused (does not open, stale,
+    /// replayed).
+    pub fn ntfy_answer(
+        &self,
+        laptop: &PeerKeys,
+        frame: &[u8],
+        cache: &mut nutus_core::ntfy::ReplayCache,
+        served: &mut Served,
+    ) -> Option<Vec<u8>> {
+        use nutus_core::hybrid::oneway;
+        let plain = oneway::open(&self.identity, &laptop.x25519, frame).ok()?;
+        let env = nutus_core::msg::decode_envelope(&plain).ok()?;
+        cache.check(&env.id, env.ts, channel::now()).ok()?;
+        let reply = self.answer(&env.msg, served, true)?;
+        let out = nutus_core::msg::encode_envelope(&channel::response(&env, reply)).ok()?;
+        oneway::seal(&self.identity, laptop, &out).ok()
+    }
+
     pub fn new(name: &str) -> Self {
         Self {
             identity: StaticIdentity::generate().unwrap(),
@@ -112,6 +165,7 @@ impl FakePhone {
             ssh: Vec::new(),
             ssh_seen: std::sync::Mutex::new(Vec::new()),
             sshsig_seen: std::sync::Mutex::new(Vec::new()),
+            push_endpoint: std::sync::Mutex::new(None),
         }
     }
 
@@ -171,26 +225,15 @@ impl FakePhone {
                     };
                     let reply = match &env.msg {
                         Message::Hello(_) => Message::HelloAck(HelloAck {
+                            push_endpoint: self.push_endpoint.lock().unwrap().clone(),
                             version: PROTOCOL_VERSION,
                             name: self.name.clone(),
                             capabilities: Vec::new(),
                         }),
-                        Message::Ping => {
-                            served.pings += 1;
-                            Message::Pong
-                        }
-                        Message::ListKeys(l) => Message::Keys(Keys {
-                            keys: self
-                                .totp
-                                .iter()
-                                .map(|(k, _)| k.clone())
-                                .chain(self.ssh.iter().map(|(k, _)| k.clone()))
-                                .filter(|k| l.purpose.as_ref().is_none_or(|p| *p == k.purpose))
-                                .collect(),
-                        }),
-                        Message::TotpRequest(t) => Message::TotpResponse(self.totp_code(t, served)),
-                        Message::SignRequest(r) => Message::SignResponse(self.ssh_sign(r)),
-                        _ => continue,
+                        m => match self.answer(m, served, false) {
+                            Some(r) => r,
+                            None => continue,
+                        },
                     };
                     if channel::send(link, s, &channel::response(&env, reply))
                         .await

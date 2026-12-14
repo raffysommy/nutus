@@ -20,6 +20,17 @@ pub struct Target {
     pub pairing: Pairing,
     /// The phone's advertising key, to recognise its advertisements.
     pub adv_key: Zeroizing<Vec<u8>>,
+    /// The pairing key, from which the ntfy `resp` topic derives.
+    pub pairing_key: Zeroizing<Vec<u8>>,
+}
+
+/// Serves requests while no session is up (ntfy).
+pub trait Fallback: Send + Sync {
+    /// Takes over `cmd`; must not block (it spawns). `status` tells it when
+    /// a session comes up meanwhile.
+    fn serve(&self, targets: &[Target], cmd: Command, status: watch::Receiver<LinkStatus>);
+    /// The phone of `pairing` reported its push endpoint in a session.
+    fn endpoint(&self, pairing: &Pairing, url: &str);
 }
 
 impl std::fmt::Debug for Target {
@@ -61,7 +72,8 @@ impl Default for Backoff {
 }
 
 /// Runs until `commands` closes. `targets` is called before each attempt,
-/// so pairings made or removed meanwhile take effect.
+/// so pairings made or removed meanwhile take effect. Without a session,
+/// requests go to `fallback`, or are refused when there is none.
 #[allow(clippy::too_many_arguments)]
 pub async fn run<F>(
     identity: &StaticIdentity,
@@ -72,6 +84,7 @@ pub async fn run<F>(
     status: &watch::Sender<LinkStatus>,
     timing: &Timing,
     backoff: &Backoff,
+    fallback: Option<&dyn Fallback>,
 ) where
     F: FnMut() -> Vec<Target>,
 {
@@ -93,7 +106,7 @@ pub async fn run<F>(
             tokio::select! {
                 r = &mut attempt => break Some(r),
                 cmd = commands.recv() => match cmd {
-                    Some(cmd) => cmd.refuse("no phone connected"),
+                    Some(cmd) => not_connected(fallback, &list, cmd, status),
                     None => return,
                 },
                 // Re-read the pairings now and then while nothing is paired.
@@ -114,7 +127,7 @@ pub async fn run<F>(
                         continue;
                     }
                 };
-                let r = link::run(
+                let session = link::run(
                     identity,
                     &peer,
                     &t.pairing.phone_name,
@@ -123,8 +136,21 @@ pub async fn run<F>(
                     commands,
                     status,
                     timing,
-                )
-                .await;
+                );
+                tokio::pin!(session);
+                // Record the push endpoint the phone reports in HelloAck.
+                let mut watch = status.subscribe();
+                let r = loop {
+                    tokio::select! {
+                        r = &mut session => break r,
+                        Ok(()) = watch.changed() => {
+                            let url = watch.borrow_and_update().push_endpoint.clone();
+                            if let (Some(f), Some(url)) = (fallback, url) {
+                                f.endpoint(&t.pairing, &url);
+                            }
+                        }
+                    }
+                };
                 status.send_modify(|s| s.connected = false);
                 match r {
                     Ok(()) => return,
@@ -136,24 +162,43 @@ pub async fn run<F>(
             }
             Err(e) => tracing::debug!("connect failed: {e}"),
         }
-        if !idle(commands, delay).await {
+        if !idle(commands, delay, fallback, &list, status).await {
             return;
         }
         delay = (delay * 2).min(backoff.max);
     }
 }
 
-/// Waits `dur`, refusing requests meanwhile; false when `commands` closed.
-async fn idle(commands: &mut mpsc::Receiver<Command>, dur: Duration) -> bool {
+/// Waits `dur`, handing requests to the fallback meanwhile; false when
+/// `commands` closed.
+async fn idle(
+    commands: &mut mpsc::Receiver<Command>,
+    dur: Duration,
+    fallback: Option<&dyn Fallback>,
+    targets: &[Target],
+    status: &watch::Sender<LinkStatus>,
+) -> bool {
     let end = tokio::time::sleep(dur);
     tokio::pin!(end);
     loop {
         tokio::select! {
             () = &mut end => return true,
             cmd = commands.recv() => match cmd {
-                Some(cmd) => cmd.refuse("no phone connected"),
+                Some(cmd) => not_connected(fallback, targets, cmd, status),
                 None => return false,
             },
         }
+    }
+}
+
+fn not_connected(
+    fallback: Option<&dyn Fallback>,
+    targets: &[Target],
+    cmd: Command,
+    status: &watch::Sender<LinkStatus>,
+) {
+    match fallback {
+        Some(f) => f.serve(targets, cmd, status.subscribe()),
+        None => cmd.refuse("no phone connected"),
     }
 }

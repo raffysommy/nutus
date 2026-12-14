@@ -175,6 +175,8 @@ where
             phone_x25519: phone.peer.x25519.to_vec(),
             phone_kem_public: phone.peer.kem_public,
             created: channel::now(),
+            ntfy: offer.qr.ntfy_url.clone(),
+            push_endpoint: None,
         },
         secrets: PairingSecrets {
             adv_key: Zeroizing::new(adv_key),

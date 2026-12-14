@@ -12,6 +12,7 @@ pub mod base45;
 pub mod ble;
 pub mod hybrid;
 pub mod msg;
+pub mod ntfy;
 pub mod policy;
 pub mod ssh;
 pub mod totp;

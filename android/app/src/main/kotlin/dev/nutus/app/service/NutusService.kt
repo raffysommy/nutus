@@ -8,9 +8,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -32,6 +35,8 @@ import dev.nutus.app.keys.Vault
 import dev.nutus.core.bleAdvTag
 import dev.nutus.core.blePairingAdvTag
 import dev.nutus.core.link.LinkEvent
+import dev.nutus.app.push.Push
+import dev.nutus.core.link.NtfyLink
 import dev.nutus.core.link.PhoneLink
 import dev.nutus.core.link.RequestHandler
 import dev.nutus.core.parsePairingQrText
@@ -70,7 +75,9 @@ class NutusService : Service() {
     private lateinit var responder: TotpResponder
     private lateinit var audit: AuditLog
     private lateinit var settings: NutusSettings
+    private lateinit var ntfy: NtfyLink
     private var unlockReceiver: BroadcastReceiver? = null
+    private var bluetoothReceiver: BroadcastReceiver? = null
     private val phoneName: String by lazy {
         Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
     }
@@ -142,7 +149,39 @@ class NutusService : Service() {
             stopSelf()
             return
         }
-        gatt.open()
+        ntfy = NtfyLink(
+            identity = keys.identity,
+            laptops = { keys.laptops },
+            requests = requests,
+            post = { laptop, topic, frame ->
+                // Replies may come from the main thread (approvals): publish off it.
+                worker.execute {
+                    runCatching { Push.publish(laptop, topic, frame) }
+                        .onFailure { Log.w(TAG, "ntfy publish failed: $it") }
+                }
+            },
+            now = ::networkTime,
+        )
+        // With Bluetooth off the service still runs: ntfy requests need it.
+        if (bluetoothOn()) openGatt()
+        bluetoothReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                    BluetoothAdapter.STATE_ON -> worker.execute {
+                        openGatt()
+                        rotate(force = true)
+                    }
+                    BluetoothAdapter.STATE_TURNING_OFF -> {
+                        adv.stop()
+                        gatt.close()
+                    }
+                }
+            }
+        }.also {
+            // Sent by the Bluetooth stack (not the system uid); protected, so only it can send it.
+            val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(it, filter, RECEIVER_EXPORTED) else registerReceiver(it, filter)
+        }
         Nutus.service = this
         Nutus.update {
             it.copy(
@@ -155,7 +194,10 @@ class NutusService : Service() {
                 paused = settings.paused,
             )
         }
+        pushChanged()
         worker.execute { rotate() }
+        // Pushes that arrived while the service was not running.
+        Nutus.takePendingPushes().forEach { (instance, frame) -> onPush(instance, frame) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -172,6 +214,7 @@ class NutusService : Service() {
         Nutus.service = null
         Nutus.update { it.copy(running = false, connectedLaptop = null, pairing = null) }
         unlockReceiver?.let { runCatching { unregisterReceiver(it) } }
+        bluetoothReceiver?.let { runCatching { unregisterReceiver(it) } }
         if (::adv.isInitialized) adv.stop()
         if (::gatt.isInitialized) gatt.close()
         if (::worker.isInitialized) worker.shutdown()
@@ -194,6 +237,7 @@ class NutusService : Service() {
     fun pairWithCode(text: String) = worker.execute { startPairing(text) }
 
     fun forget(idHex: String) = worker.execute {
+        Push.unregister(this, idHex)
         keys.removeLaptop(idHex)
         Nutus.update { it.copy(laptops = keys.laptops) }
         rotate()
@@ -255,15 +299,36 @@ class NutusService : Service() {
         Nutus.update { it.copy(paused = paused) }
     }
 
+    // --- Away from Bluetooth (ntfy) -----------------------------------------
+
+    /** A push message from the distributor: one ntfy request. */
+    fun onPush(instance: String, frame: ByteArray) = worker.execute {
+        val outcome = ntfy.onPush(instance, frame)
+        Log.i(TAG, "push request: $outcome")
+    }
+
+    /** Endpoints or the distributor changed: refresh what the screen shows. */
+    fun pushChanged() {
+        val ready = Push.ready(this)
+        val with = keys.laptops.filter { Push.endpoint(this, it) != null }.map { it.idHex }.toSet()
+        Nutus.update { it.copy(pushReady = ready, pushEndpoints = with) }
+    }
+
+    /** Registers every laptop with the chosen distributor (after [Push.setUp]). */
+    fun registerPush() = worker.execute {
+        keys.laptops.forEach { Push.register(this, it) }
+        pushChanged()
+    }
+
     // --- Requests from laptops ----------------------------------------------
 
-    private val requests = RequestHandler { laptop, msg, reply ->
+    private val requests = RequestHandler { laptop, msg, via, reply ->
         when (msg) {
             is Message.ListKeys -> reply(
                 Message.Keys(Keys(responder.keys(msg.v1.purpose).keys + ssh.keys(msg.v1.purpose))),
             )
-            is Message.TotpRequest -> responder.request(laptop, msg.v1, Via.BLE) { reply(Message.TotpResponse(it)) }
-            is Message.SignRequest -> ssh.request(laptop, msg.v1, Via.BLE) { reply(Message.SignResponse(it)) }
+            is Message.TotpRequest -> responder.request(laptop, msg.v1, via) { reply(Message.TotpResponse(it)) }
+            is Message.SignRequest -> ssh.request(laptop, msg.v1, via) { reply(Message.SignResponse(it)) }
             is Message.ImportKey -> reply(Message.ImportResult(ImportResult.Failure(notYet())))
             else -> {}
         }
@@ -338,6 +403,8 @@ class NutusService : Service() {
             send = c::send,
             events = { onEvent(c, it) },
             requests = requests,
+            now = ::networkTime,
+            pushEndpoint = { Push.endpoint(this, it) },
         )
         return object : GattServer.Handler {
             override fun onSubscribed() {
@@ -380,6 +447,7 @@ class NutusService : Service() {
                 Nutus.update { it.copy(pairing = PairingUi.Confirm(e.laptopName, e.fingerprint)) }
             is LinkEvent.Paired -> {
                 keys.addLaptop(e.laptop)
+                Push.register(this, e.laptop)
                 pairing = null
                 Nutus.update {
                     it.copy(pairing = null, laptops = keys.laptops, error = null, notice = "Paired with ${e.laptop.name}")
@@ -415,6 +483,17 @@ class NutusService : Service() {
         )
         // Inexact but allowed in Doze; the laptop accepts the neighbouring periods.
         am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pi)
+    }
+
+    private fun bluetoothOn(): Boolean =
+        getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
+
+    private fun openGatt() {
+        try {
+            gatt.open()
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "GATT server not open (Bluetooth off?): ${e.message}")
+        }
     }
 
     private fun hasBluetoothPermissions(): Boolean =

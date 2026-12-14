@@ -344,6 +344,44 @@ def reassemble(frags):
     return frame, None
 
 
+def endpoint_ok(url):
+    """protocol/ntfy.md: https, or http to a loopback host; no userinfo or spaces."""
+    from urllib.parse import urlsplit
+    if any(c.isspace() or ord(c) < 32 for c in url) or len(url) > 2048:
+        return False
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    if "@" in u.netloc or not u.hostname:
+        return False
+    if u.scheme == "https":
+        return True
+    return u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "::1")
+
+
+def verify_ntfy(protocol):
+    data = json.loads((protocol / "vectors" / "ntfy.json").read_text())
+    for v in data["topics"]:
+        mac = hmac.new(h(v["pairing_key"]), b"nutus/1/ntfy-resp", hashlib.sha256).digest()
+        topic = base64.b32encode(mac).decode().lower().rstrip("=")[:32]
+        check(topic == v["resp_topic"], f"ntfy: topic {v['resp_topic']}")
+    seen = {}
+    for i, v in enumerate(data["replay"]):
+        if abs(v["ts"] - v["now"]) > 120:
+            got = "stale"
+        else:
+            seen = {k: at for k, at in seen.items() if v["now"] - at < 240}
+            if v["id"] in seen:
+                got = "replay"
+            else:
+                seen[v["id"]] = v["now"]
+                got = None
+        check(got == v.get("error"), f"ntfy: replay step {i}: got {got}")
+    for v in data["endpoints"]:
+        check(endpoint_ok(v["url"]) == v["ok"], f"ntfy: endpoint {v['url']}")
+
+
 def verify_ble(protocol):
     data = json.loads((protocol / "vectors" / "ble.json").read_text())
     for v in data["fragmentation"]:
@@ -697,6 +735,7 @@ def main():
         for v in json.loads((protocol / "vectors" / f).read_text())["vectors"]:
             fn(v)
     verify_ble(protocol)
+    verify_ntfy(protocol)
     verify_totp(protocol)
     verify_ssh(protocol)
     print(f"{CHECKED} checks, {len(FAILURES)} failures")

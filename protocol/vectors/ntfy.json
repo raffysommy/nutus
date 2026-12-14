@@ -1,0 +1,116 @@
+{
+  "format": 1,
+  "description": "ntfy transport (protocol/ntfy.md): resp topic names, a sequence of requests through one replay cache, endpoint validation.",
+  "topics": [
+    {
+      "pairing_key": "d9beab15f4fbc9a5b87eb15a7aee560af1565f18defb3e43854b1e5525803511",
+      "resp_topic": "nwubifqkna5qozn6g3ngdqhr52tj37w4"
+    },
+    {
+      "pairing_key": "9d9f4ce2ee1613ffd5df0ac8fceb84782aa06f741d576cee4080b5a6b00a6ef4",
+      "resp_topic": "fe4tsqn4nj2kssfco6llddmwoschzbli"
+    }
+  ],
+  "replay": [
+    {
+      "id": "ad13227cc27fb3a34f311c9eac413cc0",
+      "ts": 1800000000,
+      "now": 1800000000
+    },
+    {
+      "id": "ad13227cc27fb3a34f311c9eac413cc0",
+      "ts": 1800000000,
+      "now": 1800000001,
+      "error": "replay"
+    },
+    {
+      "id": "6598917ca8e83d657d11e1b02ea2a8d0",
+      "ts": 1799999879,
+      "now": 1800000001,
+      "error": "stale"
+    },
+    {
+      "id": "6598917ca8e83d657d11e1b02ea2a8d0",
+      "ts": 1800000122,
+      "now": 1800000001,
+      "error": "stale"
+    },
+    {
+      "id": "6598917ca8e83d657d11e1b02ea2a8d0",
+      "ts": 1800000121,
+      "now": 1800000001
+    },
+    {
+      "id": "6598917ca8e83d657d11e1b02ea2a8d0",
+      "ts": 1800000121,
+      "now": 1800000002,
+      "error": "replay"
+    },
+    {
+      "id": "978eabfeffa3ccdb91f7fb1aad0bc167",
+      "ts": 1800000100,
+      "now": 1800000220
+    },
+    {
+      "id": "978eabfeffa3ccdb91f7fb1aad0bc167",
+      "ts": 1800000101,
+      "now": 1800000220,
+      "error": "replay"
+    },
+    {
+      "id": "ad13227cc27fb3a34f311c9eac413cc0",
+      "ts": 1800000240,
+      "now": 1800000240
+    }
+  ],
+  "endpoints": [
+    {
+      "url": "https://ntfy.sh/upAbCdEf012345?up=1",
+      "ok": true
+    },
+    {
+      "url": "https://push.example.org:8443/up/x",
+      "ok": true
+    },
+    {
+      "url": "http://localhost:8080/up1",
+      "ok": true
+    },
+    {
+      "url": "http://127.0.0.1/up1",
+      "ok": true
+    },
+    {
+      "url": "http://[::1]:8080/up1",
+      "ok": true
+    },
+    {
+      "url": "http://ntfy.sh/upAbCdEf012345",
+      "ok": false
+    },
+    {
+      "url": "http://localhost.example.org/up",
+      "ok": false
+    },
+    {
+      "url": "https://user@example.org/up",
+      "ok": false
+    },
+    {
+      "url": "https://exa mple.org/up",
+      "ok": false
+    },
+    {
+      "url": "https://",
+      "ok": false
+    },
+    {
+      "url": "ftp://example.org/up",
+      "ok": false
+    },
+    {
+      "url": "ntfy.sh/up",
+      "ok": false
+    }
+  ]
+}

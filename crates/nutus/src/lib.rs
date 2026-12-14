@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod git;
 pub mod link;
 pub mod native_host;
+pub mod ntfy;
 pub mod pairing;
 pub mod ssh_agent;
 pub mod store;
