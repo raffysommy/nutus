@@ -33,10 +33,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-zbus.workspace = true
-libc.workspace = true
+# Key files (`nutus import`).
 ed25519-dalek.workspace = true
 p256.workspace = true
 p384.workspace = true
@@ -44,6 +41,10 @@ p521.workspace = true
 rsa.workspace = true
 pem-rfc7468.workspace = true
 rpassword.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 nutus-core = { workspace = true, features = ["test-vectors"] }
