@@ -9,6 +9,8 @@ pub mod ble;
 #[cfg(target_os = "linux")]
 pub mod discovery;
 pub mod loopback;
+#[cfg(target_os = "linux")]
+pub mod mgmt;
 
 use async_trait::async_trait;
 use bytes::Bytes;

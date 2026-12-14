@@ -32,6 +32,15 @@ pub enum NutusError {
     Link(String),
     #[error("{0}")]
     Totp(String),
+    /// SSH data refused; the text starts with the `ssh.md` error code.
+    #[error("{0}")]
+    Ssh(String),
+}
+
+impl From<nutus_core::ssh::SshError> for NutusError {
+    fn from(e: nutus_core::ssh::SshError) -> Self {
+        Self::Ssh(format!("{}: {e}", e.code()))
+    }
 }
 
 impl From<nutus_core::totp::TotpError> for NutusError {
@@ -757,4 +766,92 @@ pub fn totp_codes_per_hour() -> u32 {
 #[uniffi::export]
 pub fn unlock_window_secs() -> u64 {
     nutus_core::policy::UNLOCK_WINDOW_SECS
+}
+
+// ---------------------------------------------------------------------------
+// SSH (protocol/ssh.md)
+
+/// A host verified through its `session-bind` signature.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SshHost {
+    /// Host key, SSH wire format.
+    pub key: Vec<u8>,
+    /// `SHA256:…`
+    pub fingerprint: String,
+}
+
+/// What the phone may show about an SSH authentication.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SshAuthCheck {
+    /// Reported by the laptop.
+    pub user: String,
+    /// Verified destination; `None` when unknown.
+    pub destination: Option<SshHost>,
+    /// Verified hosts the agent was forwarded through, laptop side first.
+    pub hops: Vec<SshHost>,
+}
+
+fn host(h: nutus_core::ssh::Host) -> SshHost {
+    SshHost {
+        key: h.key,
+        fingerprint: h.fingerprint,
+    }
+}
+
+/// Checks an `ssh` sign request for the key with SubjectPublicKeyInfo
+/// `spki` (`ssh.md`, "Checks on the phone").
+#[uniffi::export]
+pub fn ssh_check_auth(
+    data: Vec<u8>,
+    spki: Vec<u8>,
+    flags: u32,
+    binds: Vec<msg::SessionBind>,
+) -> Result<SshAuthCheck, NutusError> {
+    use nutus_core::ssh;
+    let key = ssh::key_blob(&ssh::key_from_spki(&spki)?);
+    let c = ssh::check_auth(&data, &key, flags, &binds)?;
+    Ok(SshAuthCheck {
+        user: c.user,
+        destination: c.destination.map(host),
+        hops: c.hops.into_iter().map(host).collect(),
+    })
+}
+
+/// The SSH signature for what the Keystore returned (`ssh.md`, "Signature").
+#[uniffi::export]
+pub fn ssh_signature(alg: msg::Alg, raw: Vec<u8>, flags: u32) -> Result<Vec<u8>, NutusError> {
+    Ok(nutus_core::ssh::ssh_signature(&alg, &raw, flags)?)
+}
+
+/// `SHA256:` fingerprint of a key given as SubjectPublicKeyInfo.
+#[uniffi::export]
+pub fn ssh_fingerprint_spki(spki: Vec<u8>) -> Result<String, NutusError> {
+    use nutus_core::ssh;
+    Ok(ssh::fingerprint(&ssh::key_blob(&ssh::key_from_spki(
+        &spki,
+    )?)))
+}
+
+/// `SHA256:` fingerprint of a key in SSH wire format.
+#[uniffi::export]
+pub fn ssh_fingerprint(blob: Vec<u8>) -> String {
+    nutus_core::ssh::fingerprint(&blob)
+}
+
+/// The `authorized_keys` line for a key given as SubjectPublicKeyInfo.
+#[uniffi::export]
+pub fn ssh_authorized_key(spki: Vec<u8>, comment: String) -> Result<String, NutusError> {
+    use nutus_core::ssh;
+    Ok(ssh::authorized_key(&ssh::key_from_spki(&spki)?, &comment))
+}
+
+/// The SSH approval policy.
+#[uniffi::export]
+pub fn ssh_policy(facts: nutus_core::policy::SshFacts) -> nutus_core::policy::Decision {
+    nutus_core::policy::ssh(&facts)
+}
+
+#[uniffi::export]
+pub fn signatures_per_10_min() -> u32 {
+    nutus_core::policy::SIGNATURES_PER_10_MIN
 }

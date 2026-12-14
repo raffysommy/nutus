@@ -199,6 +199,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            SshSection(s)
+
             TotpSection(
                 s,
                 onScan = ::startTotpScan,

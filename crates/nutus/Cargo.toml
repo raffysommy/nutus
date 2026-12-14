@@ -22,6 +22,7 @@ qrcode.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+ssh-key.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "signal", "fs"] }
 tracing.workspace = true
@@ -31,11 +32,15 @@ zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 nutus-core = { workspace = true, features = ["test-vectors"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 tempfile.workspace = true
+ed25519-dalek.workspace = true
+p256.workspace = true
+signature.workspace = true
 
 [lints]
 workspace = true

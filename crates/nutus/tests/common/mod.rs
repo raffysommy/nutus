@@ -13,7 +13,7 @@ use nutus_core::hybrid::session::SessionResponder;
 use nutus_core::hybrid::{PeerKeys, StaticIdentity, TransportSession};
 use nutus_core::msg::{
     Failure, FailureStatus, HelloAck, KeyInfo, Keys, Message, PROTOCOL_VERSION, PairConfirm,
-    TotpResponse,
+    SignResponse, TotpResponse,
 };
 
 pub struct FakePhone {
@@ -24,6 +24,10 @@ pub struct FakePhone {
     /// TOTP accounts and their secrets (the real phone keeps these in its
     /// Keystore).
     pub totp: Vec<(KeyInfo, Vec<u8>)>,
+    /// SSH keys and their signers (Keystore keys on the real phone).
+    pub ssh: Vec<(KeyInfo, p256::ecdsa::SigningKey)>,
+    /// What each SSH sign request was verified to be.
+    pub ssh_seen: std::sync::Mutex<Vec<nutus_core::ssh::AuthCheck>>,
 }
 
 /// What a phone-side run saw.
@@ -58,6 +62,32 @@ impl FakePhone {
         }
     }
 
+    /// The phone's SSH checks (`protocol/ssh.md`), then a P-256 signature.
+    fn ssh_sign(&self, r: &nutus_core::msg::SignRequest) -> SignResponse {
+        let denied = |why: String| {
+            SignResponse::Failure(Failure {
+                status: FailureStatus::Denied,
+                reason: Some(why),
+            })
+        };
+        let Some((k, signer)) = self.ssh.iter().find(|(k, _)| k.key_id == r.key_id) else {
+            return denied("unknown key".into());
+        };
+        if r.purpose != k.purpose || r.payload.kind != nutus_core::msg::PayloadKind::Ssh {
+            return denied("wrong purpose".into());
+        }
+        let blob = nutus_core::ssh::key_blob(
+            &nutus_core::ssh::key_from_spki(k.public_key.as_deref().unwrap()).unwrap(),
+        );
+        match nutus_core::ssh::check_auth(&r.payload.data, &blob, r.flags, &r.session_binds) {
+            Ok(c) => self.ssh_seen.lock().unwrap().push(c),
+            Err(e) => return denied(e.code().into()),
+        }
+        let sig: p256::ecdsa::Signature = signature::Signer::sign(signer, &r.payload.data);
+        let ssh = nutus_core::ssh::ssh_signature(&k.alg, sig.to_der().as_bytes(), r.flags).unwrap();
+        SignResponse::Signature { signature: ssh }
+    }
+
     pub fn new(name: &str) -> Self {
         Self {
             identity: StaticIdentity::generate().unwrap(),
@@ -65,6 +95,8 @@ impl FakePhone {
             adv_key: vec![0xad; 32],
             laptops: Vec::new(),
             totp: Vec::new(),
+            ssh: Vec::new(),
+            ssh_seen: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -137,10 +169,12 @@ impl FakePhone {
                                 .totp
                                 .iter()
                                 .map(|(k, _)| k.clone())
+                                .chain(self.ssh.iter().map(|(k, _)| k.clone()))
                                 .filter(|k| l.purpose.as_ref().is_none_or(|p| *p == k.purpose))
                                 .collect(),
                         }),
                         Message::TotpRequest(t) => Message::TotpResponse(self.totp_code(t, served)),
+                        Message::SignRequest(r) => Message::SignResponse(self.ssh_sign(r)),
                         _ => continue,
                     };
                     if channel::send(link, s, &channel::response(&env, reply))

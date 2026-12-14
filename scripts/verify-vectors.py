@@ -456,6 +456,210 @@ def verify_totp(protocol):
         check(origin(v["input"]) == v["origin"], f"totp: origin {v['input']}")
 
 
+# --- SSH (protocol/ssh.md), checked with the `cryptography` package -----------
+
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, utils
+
+
+class SshError(Exception):
+    pass
+
+
+def ssh_read(b, i):
+    if i + 4 > len(b):
+        raise SshError("malformed")
+    n = int.from_bytes(b[i:i + 4], "big")
+    if i + 4 + n > len(b):
+        raise SshError("malformed")
+    return b[i + 4:i + 4 + n], i + 4 + n
+
+
+def ssh_string(b):
+    return len(b).to_bytes(4, "big") + b
+
+
+def ssh_mpint(n):
+    if n == 0:
+        return ssh_string(b"")
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    if raw[0] & 0x80:
+        raw = b"\0" + raw
+    return ssh_string(raw)
+
+
+CURVES = {"nistp256": (ec.SECP256R1(), hashes.SHA256()), "nistp384": (ec.SECP384R1(), hashes.SHA384()),
+          "nistp521": (ec.SECP521R1(), hashes.SHA512())}
+
+
+def ssh_key(blob):
+    """An SSH wire-format key as a cryptography public key."""
+    try:
+        name, i = ssh_read(blob, 0)
+    except SshError:
+        raise SshError("unsupported-key")
+    name = name.decode(errors="replace")
+    if name == "ssh-ed25519":
+        k, i = ssh_read(blob, i)
+        key = ed25519.Ed25519PublicKey.from_public_bytes(k)
+    elif name.startswith("ecdsa-sha2-") and name[11:] in CURVES:
+        curve, i = ssh_read(blob, i)
+        point, i = ssh_read(blob, i)
+        if curve.decode() != name[11:]:
+            raise SshError("unsupported-key")
+        key = ec.EllipticCurvePublicKey.from_encoded_point(CURVES[name[11:]][0], point)
+    elif name == "ssh-rsa":
+        e, i = ssh_read(blob, i)
+        n, i = ssh_read(blob, i)
+        key = rsa.RSAPublicNumbers(int.from_bytes(e, "big"), int.from_bytes(n, "big")).public_key()
+    else:
+        raise SshError("unsupported-key")
+    if i != len(blob):
+        raise SshError("malformed")
+    return name, key
+
+
+def ssh_fingerprint(blob):
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+def ssh_verify(blob, msg, sig):
+    name, key = ssh_key(blob)
+    alg, i = ssh_read(sig, 0)
+    body, i = ssh_read(sig, i)
+    alg = alg.decode(errors="replace")
+    if i != len(sig):
+        raise SshError("malformed")
+    ok = alg in ("rsa-sha2-256", "rsa-sha2-512") if name == "ssh-rsa" else alg == name
+    if not ok:
+        raise SshError("bad-signature-alg")
+    try:
+        if name == "ssh-ed25519":
+            key.verify(body, msg)
+        elif name == "ssh-rsa":
+            key.verify(body, msg, padding.PKCS1v15(), hashes.SHA256() if alg == "rsa-sha2-256" else hashes.SHA512())
+        else:
+            r, j = ssh_read(body, 0)
+            s, j = ssh_read(body, j)
+            der = utils.encode_dss_signature(int.from_bytes(r, "big"), int.from_bytes(s, "big"))
+            key.verify(der, msg, ec.ECDSA(CURVES[name[11:]][1]))
+    except InvalidSignature:
+        raise SshError("bad-host-signature")
+
+
+def ssh_signature(alg, raw, flags):
+    if alg in ("ecdsa-p256", "ecdsa-p384", "ecdsa-p521"):
+        size = {"ecdsa-p256": 32, "ecdsa-p384": 48, "ecdsa-p521": 66}[alg]
+        try:
+            r, s = utils.decode_dss_signature(raw)
+        except ValueError:
+            raise SshError("bad-signature")
+        if not (0 < r < 256 ** size and 0 < s < 256 ** size):
+            raise SshError("bad-signature")
+        name = "ecdsa-sha2-nistp" + alg[7:]
+        return ssh_string(name.encode()) + ssh_string(ssh_mpint(r) + ssh_mpint(s))
+    if alg == "ed25519":
+        if len(raw) != 64:
+            raise SshError("bad-signature")
+        return ssh_string(b"ssh-ed25519") + ssh_string(raw)
+    if alg == "rsa":
+        if flags & 4:
+            name = b"rsa-sha2-512"
+        elif flags & 2:
+            name = b"rsa-sha2-256"
+        else:
+            raise SshError("bad-signature-alg")
+        return ssh_string(name) + ssh_string(raw)
+    raise SshError("bad-signature-alg")
+
+
+def bind_of(b):
+    return h(b["host_key"]), h(b["session_id"]), h(b["signature"]), b["forwarded"]
+
+
+def verify_bind(b):
+    host, sid, sig, _ = bind_of(b)
+    ssh_verify(host, sid, sig)
+    return ssh_fingerprint(host)
+
+
+def ssh_auth(data, key, flags, binds):
+    if data.startswith(b"SSHSIG"):
+        raise SshError("sshsig")
+    try:
+        sid, i = ssh_read(data, 0)
+        if data[i] != 50:
+            raise SshError("not-userauth")
+        user, i = ssh_read(data, i + 1)
+        _service, i = ssh_read(data, i)
+        method, i = ssh_read(data, i)
+        if method not in (b"publickey", b"publickey-hostbound-v00@openssh.com") or data[i] == 0:
+            raise SshError("not-userauth")
+        alg, i = ssh_read(data, i + 1)
+        kblob, i = ssh_read(data, i)
+        named_host = None
+        if method != b"publickey":
+            named_host, i = ssh_read(data, i)
+            if not named_host:
+                raise SshError("not-userauth")
+        if i != len(data) or not sid:
+            raise SshError("not-userauth")
+    except (SshError, IndexError):
+        raise SshError("not-userauth")
+    if kblob != key:
+        raise SshError("key-mismatch")
+    name, _ = ssh_key(key)
+    want = ("rsa-sha2-512" if flags & 4 else "rsa-sha2-256" if flags & 2 else None) if name == "ssh-rsa" else name
+    if alg.decode(errors="replace") != want:
+        raise SshError("alg-mismatch")
+    hosts = [verify_bind(b) for b in binds]
+    if not binds:
+        return {"user": user.decode(), "destination": None, "hops": []}
+    if any(not b["forwarded"] for b in binds[:-1]):
+        raise SshError("bad-chain")
+    if binds[-1]["forwarded"]:
+        return {"user": user.decode(), "destination": None, "hops": hosts}
+    if h(binds[-1]["session_id"]) != sid:
+        raise SshError("session-mismatch")
+    if named_host is not None and named_host != h(binds[-1]["host_key"]):
+        raise SshError("host-mismatch")
+    return {"user": user.decode(), "destination": hosts[-1], "hops": hosts[:-1]}
+
+
+def outcome(fn, *args):
+    try:
+        return fn(*args), None
+    except SshError as e:
+        return None, str(e)
+
+
+def verify_ssh(protocol):
+    data = json.loads((protocol / "vectors" / "ssh.json").read_text())
+    for v in data["keys"]:
+        try:
+            key = serialization.load_der_public_key(h(v["spki"]))
+            line = key.public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode()
+            blob = base64.b64decode(line.split()[1])
+            got = (blob.hex(), ssh_fingerprint(blob), line + " nutus", None)
+        except (ValueError, TypeError, IndexError, UnsupportedAlgorithm):
+            got = (None, None, None, "bad-spki")
+        want = (v.get("blob"), v.get("fingerprint"), v.get("authorized_key"), v.get("error"))
+        check(got == want, f"ssh: key {v['name']}")
+    for v in data["signatures"]:
+        sig, err = outcome(ssh_signature, v["alg"], h(v["raw"]), v["flags"])
+        ok = (sig.hex() if sig else None, err) == (v.get("ssh_signature"), v.get("error"))
+        if ok and sig:
+            ok = outcome(ssh_verify, h(v["key"]), h(v["message"]), sig)[1] is None
+        check(ok, f"ssh: signature {v['name']}")
+    for v in data["session_binds"]:
+        check(outcome(verify_bind, v["bind"]) == (v.get("fingerprint"), v.get("error")),
+              f"ssh: session-bind {v['name']}")
+    for v in data["auth"]:
+        got = outcome(ssh_auth, h(v["data"]), h(v["key"]), v["flags"], v["binds"])
+        check(got == (v.get("result"), v.get("error")), f"ssh: auth {v['name']}")
+
+
 def main():
     protocol = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.parent / "protocol"
     verify_cbor(protocol)
@@ -465,6 +669,7 @@ def main():
             fn(v)
     verify_ble(protocol)
     verify_totp(protocol)
+    verify_ssh(protocol)
     print(f"{CHECKED} checks, {len(FAILURES)} failures")
     return 1 if FAILURES else 0
 

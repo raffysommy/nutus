@@ -2,6 +2,7 @@
 package dev.nutus.app.service
 
 import dev.nutus.core.link.PairedLaptop
+import dev.nutus.core.ssh.SshKey
 import dev.nutus.core.totp.TotpAccount
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +29,7 @@ data class UiState(
     val error: String? = null,
     val notice: String? = null,
     val totpAccounts: List<TotpAccount> = emptyList(),
+    val sshKeys: List<SshKey> = emptyList(),
     /** Kill switch: automatic approvals paused. */
     val paused: Boolean = false,
 )

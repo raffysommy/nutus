@@ -75,6 +75,75 @@ pub fn totp(f: &TotpFacts) -> Decision {
     }
 }
 
+/// Signatures per 10 minutes before the phone asks, whatever the rule.
+pub const SIGNATURES_PER_10_MIN: u32 = 200;
+
+/// Facts for one SSH authentication (`ssh.md`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SshFacts {
+    pub via: Via,
+    pub protection: crate::msg::Protection,
+    /// The destination verified through `session-bind`: `Some(true)` if its
+    /// host key is in this key's known hosts, `Some(false)` if new, `None`
+    /// if the destination is unknown.
+    pub known_host: Option<bool>,
+    /// The agent was forwarded through at least one host.
+    pub forwarded: bool,
+    /// A trust-always rule of this key matches the verified destination.
+    pub trusted: bool,
+    pub since_unlock: Option<u64>,
+    pub unlock_window: u64,
+    /// Signatures this phone made in the past 10 minutes (all keys).
+    pub signs_last_10_min: u32,
+    pub paused: bool,
+}
+
+/// SSH authentication (DESIGN.md, "Approval policy"):
+///
+/// - Paused or over the rate limit: ask.
+/// - Trust always (app-policy key, verified destination, not forwarded):
+///   automatic over any transport.
+/// - Per-use keys always ask (the Keystore requires it anyway).
+/// - Unknown destination, new host or forwarded agent: ask, showing the
+///   verified host key and hops.
+/// - Known host over BLE: automatic if the phone was unlocked within the
+///   window (window keys: the Keystore enforces the same hour), else ask.
+/// - Known host over ntfy: ask.
+#[must_use]
+pub fn ssh(f: &SshFacts) -> Decision {
+    use crate::msg::Protection;
+    let ask = |why: &str| Decision::Ask { why: why.into() };
+    if f.paused {
+        return ask("automatic approvals are paused");
+    }
+    if f.signs_last_10_min >= SIGNATURES_PER_10_MIN {
+        return ask("more than 200 signatures in 10 minutes");
+    }
+    if f.trusted && f.protection == Protection::AppPolicy && f.known_host.is_some() && !f.forwarded
+    {
+        return Decision::Allow;
+    }
+    if !matches!(f.protection, Protection::Window | Protection::AppPolicy) {
+        return ask("this key asks every time");
+    }
+    match f.known_host {
+        None => return ask("destination unknown"),
+        Some(false) => return ask("new host"),
+        Some(true) => {}
+    }
+    if f.forwarded {
+        return ask("forwarded agent");
+    }
+    if f.via != Via::Ble {
+        return ask("phone away");
+    }
+    match f.since_unlock {
+        Some(s) if s <= f.unlock_window => Decision::Allow,
+        _ => ask("phone not unlocked recently"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +200,104 @@ mod tests {
             since_unlock: Some(301),
             unlock_window: 300,
             ..facts()
+        }));
+    }
+
+    fn ssh_facts() -> SshFacts {
+        SshFacts {
+            via: Via::Ble,
+            protection: crate::msg::Protection::Window,
+            known_host: Some(true),
+            forwarded: false,
+            trusted: false,
+            since_unlock: Some(60),
+            unlock_window: UNLOCK_WINDOW_SECS,
+            signs_last_10_min: 0,
+            paused: false,
+        }
+    }
+
+    #[test]
+    fn ssh_rules() {
+        use crate::msg::Protection;
+        let ask = |f: SshFacts| matches!(ssh(&f), Decision::Ask { .. });
+        assert_eq!(ssh(&ssh_facts()), Decision::Allow);
+        assert_eq!(
+            ssh(&SshFacts {
+                protection: Protection::AppPolicy,
+                ..ssh_facts()
+            }),
+            Decision::Allow
+        );
+        assert!(ask(SshFacts {
+            protection: Protection::PerUse,
+            ..ssh_facts()
+        }));
+        assert!(ask(SshFacts {
+            protection: Protection::Other("x".into()),
+            ..ssh_facts()
+        }));
+        assert!(ask(SshFacts {
+            known_host: None,
+            ..ssh_facts()
+        }));
+        assert!(ask(SshFacts {
+            known_host: Some(false),
+            ..ssh_facts()
+        }));
+        assert!(ask(SshFacts {
+            forwarded: true,
+            ..ssh_facts()
+        }));
+        assert!(ask(SshFacts {
+            via: Via::Ntfy,
+            ..ssh_facts()
+        }));
+        assert!(ask(SshFacts {
+            since_unlock: Some(3601),
+            ..ssh_facts()
+        }));
+        assert!(ask(SshFacts {
+            since_unlock: None,
+            ..ssh_facts()
+        }));
+        assert!(ask(SshFacts {
+            paused: true,
+            ..ssh_facts()
+        }));
+        assert!(ask(SshFacts {
+            signs_last_10_min: 200,
+            ..ssh_facts()
+        }));
+        // Trust always: app-policy keys, verified and not forwarded, any
+        // transport, even long after an unlock; still paused and limited.
+        let trusted = SshFacts {
+            protection: Protection::AppPolicy,
+            trusted: true,
+            via: Via::Ntfy,
+            since_unlock: None,
+            ..ssh_facts()
+        };
+        assert_eq!(ssh(&trusted), Decision::Allow);
+        assert!(ask(SshFacts {
+            protection: Protection::Window,
+            ..trusted.clone()
+        }));
+        assert!(ask(SshFacts {
+            known_host: None,
+            ..trusted.clone()
+        }));
+        assert!(ask(SshFacts {
+            forwarded: true,
+            ..trusted.clone()
+        }));
+        assert!(ask(SshFacts {
+            paused: true,
+            ..trusted.clone()
+        }));
+        assert!(ask(SshFacts {
+            signs_last_10_min: 200,
+            ..trusted
         }));
     }
 }

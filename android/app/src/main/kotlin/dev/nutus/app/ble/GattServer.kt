@@ -35,6 +35,8 @@ class GattServer(
     /** Whether an unbonded device may connect now (a pairing is in progress). */
     private val acceptUnbonded: () -> Boolean,
     private val newHandler: (Connection) -> Handler,
+    /** A device disconnected (worker thread): advertising must resume. */
+    private val onDisconnected: () -> Unit = {},
 ) {
     /**
      * Protocol logic for one link: from the laptop enabling notifications on
@@ -209,6 +211,7 @@ class GattServer(
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
                         connections.remove(device.address)?.endLink()
+                        onDisconnected()
                     }
                 }
             }

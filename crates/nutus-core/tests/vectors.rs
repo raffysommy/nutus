@@ -64,3 +64,8 @@ fn tampered_frames_fail() {
 fn totp() {
     assert!(run("totp.json") >= 40);
 }
+
+#[test]
+fn ssh() {
+    assert!(run("ssh.json") >= 40);
+}
