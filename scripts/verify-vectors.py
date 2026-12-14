@@ -100,7 +100,7 @@ TYPE_RULE = {
     1: "hello-msg", 2: "hello-ack-msg", 3: "ping-msg", 4: "pong-msg", 5: "pair-confirm-msg",
     16: "list-keys-msg", 17: "keys-msg", 18: "sign-request-msg", 19: "sign-response-msg",
     32: "totp-request-msg", 33: "totp-response-msg", 48: "import-key-msg",
-    49: "import-result-msg",
+    49: "import-result-msg", 50: "rotate-key-msg", 51: "rotate-result-msg",
 }
 
 # Error vectors that are schema violations rather than encoding errors.
@@ -380,6 +380,73 @@ def verify_ntfy(protocol):
         check(got == v.get("error"), f"ntfy: replay step {i}: got {got}")
     for v in data["endpoints"]:
         check(endpoint_ok(v["url"]) == v["ok"], f"ntfy: endpoint {v['url']}")
+
+
+
+IMPORT_ALGS = {"secp256r1": "ecdsa-p256", "secp384r1": "ecdsa-p384", "secp521r1": "ecdsa-p521"}
+
+
+def import_alg(key):
+    """The nutus alg name for a private key, or None if nutus refuses it."""
+    from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+    if isinstance(key, ed25519.Ed25519PrivateKey):
+        return "ed25519"
+    if isinstance(key, ec.EllipticCurvePrivateKey):
+        return IMPORT_ALGS.get(key.curve.name)
+    if isinstance(key, rsa.RSAPrivateKey):
+        return "rsa" if 2048 <= key.key_size <= 4096 else None
+    return None
+
+
+def certificate_ok(der, spki):
+    """The Keystore certificate: the key's own public key, self-signed."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    try:
+        cert = x509.load_der_x509_certificate(der)
+        pub = cert.public_key()
+        same = pub.public_bytes(serialization.Encoding.DER,
+                                serialization.PublicFormat.SubjectPublicKeyInfo) == spki
+        cert.verify_directly_issued_by(cert)
+        return same
+    except Exception as e:  # noqa: BLE001 - any failure is a mismatch
+        print(f"  certificate: {e}")
+        return False
+
+
+def verify_import(protocol):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    data = json.loads((protocol / "vectors" / "import.json").read_text())
+    for v in data["keys"]:
+        key = serialization.load_der_private_key(h(v["pkcs8"]), password=None)
+        check(import_alg(key) == v["alg"], f"import: {v['name']}: alg")
+        pub = key.public_key()
+        spki = pub.public_bytes(serialization.Encoding.DER,
+                                serialization.PublicFormat.SubjectPublicKeyInfo)
+        check(spki.hex() == v["public_key"], f"import: {v['name']}: public key")
+        check(v["bits"] == (key.key_size if v["alg"] == "rsa" else 0), f"import: {v['name']}: bits")
+        blob = base64.b64decode(pub.public_bytes(serialization.Encoding.OpenSSH,
+                                                 serialization.PublicFormat.OpenSSH).split()[1])
+        fp = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+        check(fp == v["fingerprint"], f"import: {v['name']}: fingerprint")
+        check(certificate_ok(h(v["certificate"]), spki), f"import: {v['name']}: certificate")
+        # What the Keystore gets: Ed25519 as RFC 8410 v1 (what cryptography writes), else as sent.
+        want = (key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+                                  serialization.NoEncryption())
+                if v["alg"] == "ed25519" else h(v["pkcs8"]))
+        check(h(v["keystore_pkcs8"]) == want, f"import: {v['name']}: keystore pkcs8")
+    for v in data["errors"]:
+        try:
+            key = serialization.load_der_private_key(h(v["pkcs8"]), password=None)
+            refused = import_alg(key) is None
+        except Exception:
+            refused = True
+        check(refused, f"import: {v['name']} must be refused")
+    for v in data["ed25519_sign"]:
+        key = serialization.load_der_private_key(h(v["pkcs8"]), password=None)
+        check(isinstance(key, ed25519.Ed25519PrivateKey), "import: ed25519 sign key type")
+        check(key.sign(h(v["message"])).hex() == v["signature"], "import: wrapped ed25519 signature")
 
 
 def verify_ble(protocol):
@@ -736,6 +803,7 @@ def main():
             fn(v)
     verify_ble(protocol)
     verify_ntfy(protocol)
+    verify_import(protocol)
     verify_totp(protocol)
     verify_ssh(protocol)
     print(f"{CHECKED} checks, {len(FAILURES)} failures")

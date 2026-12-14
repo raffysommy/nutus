@@ -17,6 +17,8 @@ import dev.nutus.core.proto.Keys
 import dev.nutus.core.proto.ListKeys
 import dev.nutus.core.proto.Protection
 import dev.nutus.core.proto.Purpose
+import dev.nutus.core.proto.RotateKey
+import dev.nutus.core.proto.RotateResult
 import dev.nutus.core.proto.Storage
 import dev.nutus.core.proto.Message
 import dev.nutus.core.proto.TotpRequest
@@ -83,6 +85,9 @@ class NtfyLinkJvmTest {
         link.onPush(laptop.idHex, request(Message.ImportKey(ImportKey(Purpose.SshAuth, Protection.PerUse, "k", ByteArray(0), null)), id = 4))
         val import = answer().msg as Message.ImportResult
         assertEquals("not over ntfy", (import.v1 as ImportResult.Failure).v1.reason)
+        link.onPush(laptop.idHex, request(Message.RotateKey(RotateKey(ByteArray(16), null, null)), id = 10))
+        val rotate = answer().msg as Message.RotateResult
+        assertEquals("not over ntfy", (rotate.v1 as RotateResult.Failure).v1.reason)
         assertTrue(handled.isEmpty())
     }
 

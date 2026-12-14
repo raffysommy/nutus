@@ -127,14 +127,15 @@ class ApprovalActivity : ComponentActivity() {
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 UnlockTracker.mark()
-                answer(true, trust, result.cryptoObject?.signature)
+                answer(true, trust, result.cryptoObject?.let { it.signature ?: it.cipher })
             }
         }
-        val crypto = r.crypto
-        if (crypto != null) {
-            prompt.authenticate(BiometricPrompt.CryptoObject(crypto), CancellationSignal(), mainExecutor, callback)
-        } else {
-            prompt.authenticate(CancellationSignal(), mainExecutor, callback)
+        when (val crypto = r.crypto) {
+            is java.security.Signature ->
+                prompt.authenticate(BiometricPrompt.CryptoObject(crypto), CancellationSignal(), mainExecutor, callback)
+            is javax.crypto.Cipher ->
+                prompt.authenticate(BiometricPrompt.CryptoObject(crypto), CancellationSignal(), mainExecutor, callback)
+            else -> prompt.authenticate(CancellationSignal(), mainExecutor, callback)
         }
     }
 

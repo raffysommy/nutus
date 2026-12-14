@@ -526,6 +526,85 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
             ),
         ),
         (
+            "rotate-key",
+            env(
+                "rotate-key",
+                Message::RotateKey(RotateKey {
+                    key_id: key("key/git"),
+                    alg: None,
+                    label: None,
+                }),
+            ),
+        ),
+        (
+            "rotate-key/alg-label",
+            env(
+                "rotate-key",
+                Message::RotateKey(RotateKey {
+                    key_id: key("key/git"),
+                    alg: Some(Alg::EcdsaP256),
+                    label: Some("git 2026".into()),
+                }),
+            ),
+        ),
+        (
+            "rotate-result/rotated",
+            env(
+                "rotate-key",
+                Message::RotateResult(RotateResult::Rotated {
+                    key: KeyInfo {
+                        key_id: key("key/rotated"),
+                        alg: Alg::EcdsaP256,
+                        purpose: Purpose::GitSsh,
+                        protection: Protection::AppPolicy,
+                        storage: Storage::StrongBox,
+                        origin: KeyOrigin::Generated,
+                        label: "git 2026".into(),
+                        created: TS,
+                        public_key: Some(fixed_bytes("spki/p256-rotated", 91)),
+                        totp_origins: vec![],
+                        retiring: false,
+                    },
+                    hosts: vec![
+                        "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into(),
+                        "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s".into(),
+                    ],
+                }),
+            ),
+        ),
+        (
+            "rotate-result/no-hosts",
+            env(
+                "rotate-key",
+                Message::RotateResult(RotateResult::Rotated {
+                    key: KeyInfo {
+                        key_id: key("key/rotated"),
+                        alg: Alg::Ed25519,
+                        purpose: Purpose::SshAuth,
+                        protection: Protection::PerUse,
+                        storage: Storage::Tee,
+                        origin: KeyOrigin::Generated,
+                        label: "laptop".into(),
+                        created: TS,
+                        public_key: Some(fixed_bytes("spki/ed25519-rotated", 44)),
+                        totp_origins: vec![],
+                        retiring: false,
+                    },
+                    hosts: vec![],
+                }),
+            ),
+        ),
+        (
+            "rotate-result/failure",
+            env(
+                "rotate-key",
+                Message::RotateResult(RotateResult::Failure(failure(
+                    FailureStatus::Denied,
+                    Some("not over ntfy"),
+                ))),
+            ),
+        ),
+        (
             "open-enum/unknown-purpose",
             env(
                 "open-enum",
@@ -1593,6 +1672,248 @@ pub fn check_ntfy_json(json: &str) -> Result<usize> {
     for v in &file.endpoints {
         if ntfy::check_endpoint(&v.url).is_ok() != v.ok {
             return Err(fail(n, format!("endpoint {}", v.url)));
+        }
+        checks += 1;
+    }
+    Ok(checks)
+}
+
+// ---------------------------------------------------------------------------
+// Imported keys
+
+/// `protocol/vectors/import.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImportFile {
+    pub format: u32,
+    pub description: String,
+    pub keys: Vec<ImportVector>,
+    pub errors: Vec<ImportErrorVector>,
+    pub ed25519_sign: Vec<Ed25519SignVector>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImportVector {
+    pub name: String,
+    pub pkcs8: String,
+    pub alg: String,
+    pub public_key: String,
+    pub bits: u32,
+    /// OpenSSH SHA256 fingerprint of the public key.
+    pub fingerprint: String,
+    /// The self-signed certificate stored with the key in the Keystore.
+    pub certificate: String,
+    /// The PKCS#8 handed to the Keystore (`canonical_pkcs8`).
+    pub keystore_pkcs8: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImportErrorVector {
+    pub name: String,
+    pub pkcs8: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Ed25519SignVector {
+    pub pkcs8: String,
+    pub message: String,
+    pub signature: String,
+}
+
+// Test-only keys made with `openssl genpkey` (PKCS#8 DER, base64). Never use
+// them for anything else.
+const TEST_RSA_2048: &[&str] = &[
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC0Vmw5BXiKLJze0Wq+H0/AmATJhXT9v2+XiuDp",
+    "SZfI0drGqPencS5zJ0vrPhKr6ngfao8X8/3J9iFr2TMWc7x1LH4bh2l+zIVN3WU93VjJuJrqHiJPL6Z137WUIJyP",
+    "LUCGPpzv5M0QORJok5dct5zfpcMk+LGfgCgaqNmamA35Il+3+CSFePQcK5/qVL+t5H/t+LkAVjL0TxRROEmbLfAo",
+    "7WWLMyPsgB6zfVtq9yE14ys/zoACw9k0zcmpzWLK+HcvH6vycx7LJkooWZcF6/0KnuTdw/2s1bINDSJOla9XHOuL",
+    "kVOt/nwjIebvryhIBM/Kpvkc48oB7SgZZ7U1qlMDAgMBAAECggEAERmy2HNe20dgtrZH93BTqTEhHxTjI56wD8Ax",
+    "FJ4QYRAZPUZPeZa/b1b2GYAA2EF7E4uQtxZBZhHLWIU3lXTzFW9bI/Qiuk3dhCUu0P94yGQTeIjT+wtLLxlACCRR",
+    "hDgnyrMMQalCErw+tSDttPKKUyDOUOauPTAzXVfOjpzFkm6ZwgBwk/Filc7JPcvqRSUP4Zmf13aqYXvDJD7jeHV0",
+    "h5f9BnrVJ0jUbuy0C3tSGvH3gGFxBtOh6485CUwgHaW3fQ89A9kRpFPAsaM9Hc6vM56pYyP4/5AUkJVJlGvCAhpl",
+    "gtnYfkQihER2ZxVo1z40GwVHclrDU0GWVjK62DiNXQKBgQDYNS7frIB9O/49LJhu5aKNJiK2tmDxC5BsflzVotEo",
+    "Bom8k/oUNvWqEGYrn5hlDqB8+z22UNSbyWYGG0rKoGoKUuykGLjTiMpGROlQg0mK6IwsyRvLIXGQlvWIpccQ6GoJ",
+    "qmIvxzQh5MOhZ85FKhEIiHZldYhvHeKHHMESrFSjBQKBgQDVhy+SJyM+PyJ85VuW3xC9t1Ej4QQdQs87Ig0qTQ9w",
+    "x82Qmc0BCg0NWnB51T3WhvN8zNZuHBr/lFikSiRd4tgytBZwYG22/FrHS+4NAGhxv/RmZrNa9E8YjoF2SSlPctz/",
+    "nIpPFrwmSAy4mrD2ChMHvQ446yIGtcjGxUiREn6MZwKBgDGdKq97R1T1smbZV/WCzqVzTd39xgsqay7qZGVF4pc7",
+    "wNm8X1PKNN+cucVi7zapf5yOjt/Kdq91LOtT0frjitHpq5IQdkFcj4ZGg//M0NCGgrw4Ph+EAip66cc8u4yeuM6V",
+    "AckS/lyUwWvFhWkLuTLrFbg8m11cT0JQD+I4F4f9AoGBAJPoyd4OuE4FA8nKQrB2oi0Yj98vnl76iXwnsUDtElYI",
+    "QW/56dTfdn0aebEbMnOpFX8MkTjCxTznMKPVK+3RFfvBXY3IbheEJQnKogJllvO8iPpqB7FobGXRSQJ72V7MbSOu",
+    "9uukDv7hh9ZUaWJ1RgtlPTXWQsKtJ3/w5rx/OCPfAoGAXwvvwEZHyP1couBP8N4mKNIIib1sBCa2ercO0g03CL2b",
+    "iMARt4FHmKyvnwhCwsubj7qWokxKESiyB73Jx3BD9GVRhEvk1IsLHHNMKvyy7rhSht7TY+yg55C0wU3krJNOEYKI",
+    "P4s9b9/Fk0PTzdLHrBVmMPgxOyUNecW1DY1kTYo=",
+];
+const TEST_RSA_1024: &[&str] = &[
+    "MIICdgIBADANBgkqhkiG9w0BAQEFAASCAmAwggJcAgEAAoGBAO88Cm8TLgfpxdf8ecoXP5G3O8QX1xdQybhcB8if",
+    "lD/B7lhR83iwytQul2MCuRyhRcI7f54cL9xONV78DsZVxm/rMq+48jitGPyMXL649jV7bmT1uYiRGBDiJOZ8z54o",
+    "L1CTLkWpGgmFumcQBvUe6wzMR4Zv2hA71v/zZXn6TJiXAgMBAAECgYBuchmfDgvCO3rLLBRN6E3AyAcfkKIMcY+v",
+    "PU2aoZGfnbibrbnpjjUVoCzj2O38+bdq5G0WYYz2+GRLZbKsfg0N2ctAMlqUxWyh6KVc4uI7EgbrTSssS1H+wWwc",
+    "K9nN4exI/uYBBJuFjjYcMGfZbmB5DkuiLAAcG0zLx4OiSPY8AQJBAPxnsdEV89h0AmYYvLzyk66Iz1t1a1ZWJT/c",
+    "YzPZ/vCXmd2H22lD+Crh9O9EBTV5uU9+HIuRDkPMys3mFIyHA+ECQQDypFMULFo4Z/61KdU9aMbbot2W06uXpC/4",
+    "kANJC1Xg3VdPCrsdnWTNAYNED50B/2kF4pcLHpDU5tBjgXq2Qyt3AkEA6WIgQwqfXEd4aFr7OWK7Nyj9Qr4Br+Ub",
+    "sD7h43Hwjxo+hV43fNACSfSAfDRS9K1GscAUOOC5ZeuYomXaHk5BQQJAGS0TsbQoaFHiC8obZhPJDmEHvO6Zj1Jp",
+    "59CJhrq2Xm6Y8Iqcf6YlH2BYzmcQU3S84O9x3KV/QZfxZ2G36dFuYQJAR42n6DZyk2z0QgsMAKM4TaMxiI3mJyuY",
+    "xn7K8yN7iqerwW5zUSyS/CIHbHUPzkaLZJYBP+M3kCaiYCVCbI7Muw==",
+];
+const TEST_SECP256K1: &[&str] = &[
+    "MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgMZpzjDuoTpPdUZur+83w+Ogso08+j0u3m+bQqISV8Heh",
+    "RANCAAS0g/FkK8tKhCOaMIcv3uiciaVOdV4zFPBuIelw1QwHhZCB1oAxQhfWL3mayVVbebwC80U02oCE3eUTJZ1Q",
+    "kNvW",
+];
+
+fn b64_const(lines: &[&str]) -> Result<Vec<u8>> {
+    use base64ct::{Base64, Encoding};
+    Base64::decode_vec(&lines.concat()).map_err(|e| fail("import", e))
+}
+
+fn import_inputs() -> Result<Vec<(&'static str, Vec<u8>)>> {
+    use p256::pkcs8::EncodePrivateKey;
+    let der = |r: core::result::Result<p256::pkcs8::SecretDocument, p256::pkcs8::Error>| {
+        r.map(|d| d.as_bytes().to_vec())
+            .map_err(|e| fail("import", e))
+    };
+    let mut p521 = fixed_bytes("import/p521", 66);
+    p521[0] = 0;
+    Ok(vec![
+        (
+            "ed25519",
+            der(ed25519_dalek::SigningKey::from_bytes(
+                &fixed_bytes("import/ed25519", 32)
+                    .try_into()
+                    .map_err(|_| fail("import", "seed"))?,
+            )
+            .to_pkcs8_der())?,
+        ),
+        (
+            "ecdsa-p256",
+            der(p256::SecretKey::from_slice(&fixed_bytes("import/p256", 32))
+                .map_err(|e| fail("import", e))?
+                .to_pkcs8_der())?,
+        ),
+        (
+            "ecdsa-p384",
+            der(p384::SecretKey::from_slice(&fixed_bytes("import/p384", 48))
+                .map_err(|e| fail("import", e))?
+                .to_pkcs8_der())?,
+        ),
+        (
+            "ecdsa-p521",
+            der(p521::SecretKey::from_slice(&p521)
+                .map_err(|e| fail("import", e))?
+                .to_pkcs8_der())?,
+        ),
+        ("rsa-2048", b64_const(TEST_RSA_2048)?),
+    ])
+}
+
+fn import_errors() -> Result<Vec<(&'static str, Vec<u8>)>> {
+    let mut x25519 =
+        hex::decode("302e020100300506032b656e04220420").map_err(|e| fail("import", e))?;
+    x25519.extend(fixed_bytes("import/x25519", 32));
+    Ok(vec![
+        ("not-der", b"not a key".to_vec()),
+        ("x25519", x25519),
+        ("secp256k1", b64_const(TEST_SECP256K1)?),
+        ("rsa-1024", b64_const(TEST_RSA_1024)?),
+    ])
+}
+
+fn import_vector(name: &str, pkcs8: &[u8]) -> Result<ImportVector> {
+    use crate::keyimport;
+    let k = keyimport::inspect_pkcs8(pkcs8).map_err(|e| fail(name, e))?;
+    let key = crate::ssh::key_from_spki(&k.public_key).map_err(|e| fail(name, e))?;
+    Ok(ImportVector {
+        name: name.into(),
+        pkcs8: hex::encode(pkcs8),
+        alg: k.alg.as_str().into(),
+        public_key: hex::encode(&k.public_key),
+        bits: k.bits,
+        fingerprint: crate::ssh::fingerprint(&crate::ssh::key_blob(&key)),
+        certificate: hex::encode(keyimport::certificate(pkcs8).map_err(|e| fail(name, e))?),
+        keystore_pkcs8: hex::encode(
+            &*keyimport::canonical_pkcs8(pkcs8).map_err(|e| fail(name, e))?,
+        ),
+    })
+}
+
+/// Builds `import.json`.
+pub fn generate_import() -> Result<ImportFile> {
+    use crate::keyimport;
+    let keys = import_inputs()?
+        .iter()
+        .map(|(n, d)| import_vector(n, d))
+        .collect::<Result<_>>()?;
+    let errors = import_errors()?
+        .into_iter()
+        .map(|(n, d)| {
+            let e = keyimport::inspect_pkcs8(&d)
+                .err()
+                .ok_or_else(|| fail(n, "accepted"))?;
+            Ok(ImportErrorVector {
+                name: n.into(),
+                pkcs8: hex::encode(d),
+                error: e.code().into(),
+            })
+        })
+        .collect::<Result<_>>()?;
+    let (_, ed) = import_inputs()?
+        .into_iter()
+        .next()
+        .ok_or_else(|| fail("import", "no ed25519 input"))?;
+    let message = b"SSHSIG wrapped Ed25519 test".to_vec();
+    let signature = keyimport::ed25519_sign(&ed, &message).map_err(|e| fail("import", e))?;
+    Ok(ImportFile {
+        format: 1,
+        description: "Imported keys (DESIGN.md, Importing existing SSH keys): PKCS#8 DER as \
+                      ImportKey carries it, the algorithm and public key the phone derives, \
+                      refused inputs, and the wrapped Ed25519 signer."
+            .into(),
+        keys,
+        errors,
+        ed25519_sign: vec![Ed25519SignVector {
+            pkcs8: hex::encode(&ed),
+            message: hex::encode(&message),
+            signature: hex::encode(signature),
+        }],
+    })
+}
+
+/// Checks `import.json`; returns the number of checks.
+pub fn check_import_json(json: &str) -> Result<usize> {
+    use crate::keyimport;
+    let n = "import.json";
+    let file: ImportFile = serde_json::from_str(json).map_err(|e| fail(n, e))?;
+    let mut checks = 0;
+    for v in &file.keys {
+        let got = import_vector(&v.name, &unhex(n, "pkcs8", &v.pkcs8)?)?;
+        if got.alg != v.alg
+            || got.public_key != v.public_key
+            || got.bits != v.bits
+            || got.fingerprint != v.fingerprint
+            || got.certificate != v.certificate
+            || got.keystore_pkcs8 != v.keystore_pkcs8
+        {
+            return Err(fail(n, format!("key {}", v.name)));
+        }
+        checks += 1;
+    }
+    for v in &file.errors {
+        let got = keyimport::inspect_pkcs8(&unhex(n, "pkcs8", &v.pkcs8)?)
+            .err()
+            .map(|e| e.code());
+        if got != Some(v.error.as_str()) {
+            return Err(fail(n, format!("error {}: {got:?}", v.name)));
+        }
+        checks += 1;
+    }
+    for v in &file.ed25519_sign {
+        let sig = keyimport::ed25519_sign(
+            &unhex(n, "pkcs8", &v.pkcs8)?,
+            &unhex(n, "message", &v.message)?,
+        )
+        .map_err(|e| fail(n, e))?;
+        if hex::encode(sig) != v.signature {
+            return Err(fail(n, "ed25519 signature"));
         }
         checks += 1;
     }
@@ -2983,6 +3304,7 @@ pub fn generate_all() -> Result<Vec<(&'static str, String)>> {
         ("ntfy.json", pretty(&generate_ntfy()?)?),
         ("totp.json", pretty(&generate_totp()?)?),
         ("ssh.json", pretty(&generate_ssh()?)?),
+        ("import.json", pretty(&generate_import()?)?),
     ])
 }
 
@@ -2998,6 +3320,8 @@ pub fn check_file(name: &str, json: &str) -> Result<usize> {
         check_totp_json(json)
     } else if name == "ssh.json" {
         check_ssh_json(json)
+    } else if name == "import.json" {
+        check_import_json(json)
     } else {
         check_handshake_json(json)
     }

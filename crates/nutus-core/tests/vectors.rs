@@ -34,6 +34,11 @@ fn ntfy() {
 }
 
 #[test]
+fn import() {
+    assert_eq!(run("import.json"), 5 + 4 + 1);
+}
+
+#[test]
 fn ble() {
     assert!(run("ble.json") >= 15);
 }

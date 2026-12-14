@@ -21,7 +21,6 @@ import dev.nutus.core.ssh.GitView
 import dev.nutus.core.ssh.SshApprover
 import dev.nutus.core.ssh.SshView
 import dev.nutus.core.totp.TotpAccount
-import java.security.Signature
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -41,8 +40,8 @@ class PendingApproval(
     val warning: String?,
     /** Offer "trust this host always". */
     val canTrust: Boolean,
-    /** For keys that need authentication on every use: the operation to authenticate. */
-    val crypto: Signature?,
+    /** For keys that need authentication on every use: the operation to authenticate (`Signature` or `Cipher`). */
+    val crypto: Any?,
     /** A statement the user must tick before approving (fingerprint over ntfy). */
     val confirm: String? = null,
     private val done: (ok: Boolean?, trust: Boolean, authenticated: Any?) -> Unit,
@@ -110,7 +109,7 @@ class Approvals(private val context: Context) : Approver, SshApprover {
             why = view.why,
             warning = warning,
             canTrust = view.canTrust,
-            crypto = crypto as? Signature,
+            crypto = crypto,
             // Away from Bluetooth, anything but a known host is confirmed explicitly.
             confirm = if (view.away && (dest == null || view.newHost || view.hops.isNotEmpty())) {
                 c.getString(R.string.confirm_fingerprint, dest?.fingerprint ?: c.getString(R.string.host_unknown))
@@ -134,8 +133,63 @@ class Approvals(private val context: Context) : Approver, SshApprover {
             why = view.why,
             warning = null,
             canTrust = false,
-            crypto = crypto as? Signature,
+            crypto = crypto,
         ) { ok, _, authenticated -> done(ok, if (ok == true) SshApproval(false, authenticated) else null) }
+    }
+
+    /**
+     * An existing key arriving from the laptop (BLE only). Always a
+     * biometric: [ApprovalActivity] authenticates every approval.
+     */
+    fun askImport(
+        laptop: String,
+        label: String,
+        alg: String,
+        fingerprint: String,
+        purpose: String,
+        protection: String,
+        storage: String,
+        crypto: Any?,
+        done: (Boolean?, Any?) -> Unit,
+    ) {
+        val c = context
+        post(
+            title = c.getString(R.string.approve_import_title, label),
+            text = c.getString(R.string.approve_import_text, laptop, fingerprint),
+            laptop = laptop,
+            verified = listOf(
+                c.getString(R.string.field_key) to fingerprint,
+                c.getString(R.string.field_alg) to alg,
+                c.getString(R.string.field_purpose) to purpose,
+                c.getString(R.string.field_protection) to protection,
+                c.getString(R.string.field_storage) to storage,
+            ),
+            reported = listOf(c.getString(R.string.field_label) to label),
+            why = c.getString(R.string.why_import),
+            warning = if (storage == "software") c.getString(R.string.warn_wrapped) else null,
+            canTrust = false,
+            crypto = crypto,
+        ) { ok, _, authenticated -> done(ok, authenticated) }
+    }
+
+    /** A new hardware key to replace `old` (BLE only). */
+    fun askRotate(laptop: String, old: String, alg: String, hosts: Int, done: (Boolean?) -> Unit) {
+        val c = context
+        post(
+            title = c.getString(R.string.approve_rotate_title, old),
+            text = c.getString(R.string.approve_rotate_text, laptop),
+            laptop = laptop,
+            verified = listOf(
+                c.getString(R.string.field_key) to old,
+                c.getString(R.string.field_alg) to alg,
+                c.getString(R.string.field_hosts) to hosts.toString(),
+            ),
+            reported = emptyList(),
+            why = c.getString(R.string.why_rotate),
+            warning = null,
+            canTrust = false,
+            crypto = null,
+        ) { ok, _, _ -> done(ok) }
     }
 
     private fun post(
@@ -147,7 +201,7 @@ class Approvals(private val context: Context) : Approver, SshApprover {
         why: String,
         warning: String?,
         canTrust: Boolean,
-        crypto: Signature?,
+        crypto: Any?,
         confirm: String? = null,
         done: (Boolean?, Boolean, Any?) -> Unit,
     ) {

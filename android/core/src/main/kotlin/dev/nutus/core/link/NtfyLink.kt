@@ -14,6 +14,7 @@ import dev.nutus.core.proto.FailureStatus
 import dev.nutus.core.proto.ImportResult
 import dev.nutus.core.proto.Message
 import dev.nutus.core.proto.Purpose
+import dev.nutus.core.proto.RotateResult
 import dev.nutus.core.proto.TotpResponse
 import dev.nutus.core.proto.Via
 
@@ -53,7 +54,7 @@ class NtfyLink(
             val out = encodeEnvelope(Envelope(PhoneLink.PROTOCOL_VERSION, env.id, now().toULong(), msg))
             post(laptop, ntfyRespTopic(laptop.pairingKey), onewaySeal(identity, laptop.peer, out))
         }
-        // TOTP and key import rely on proximity: never over ntfy.
+        // TOTP, key import and rotation rely on proximity: never over ntfy.
         val notHere = Failure(FailureStatus.Denied, "not over ntfy")
         when (val m = env.msg) {
             is Message.Ping -> reply(Message.Pong)
@@ -63,7 +64,11 @@ class NtfyLink(
             }
             is Message.SignRequest -> requests.onRequest(laptop, m, Via.NTFY, reply)
             is Message.TotpRequest -> reply(Message.TotpResponse(TotpResponse.Failure(notHere)))
-            is Message.ImportKey -> reply(Message.ImportResult(ImportResult.Failure(notHere)))
+            is Message.ImportKey -> {
+                m.v1.pkcs8.fill(0)
+                reply(Message.ImportResult(ImportResult.Failure(notHere)))
+            }
+            is Message.RotateKey -> reply(Message.RotateResult(RotateResult.Failure(notHere)))
             else -> return NtfyOutcome.IGNORED
         }
         return NtfyOutcome.ANSWERED

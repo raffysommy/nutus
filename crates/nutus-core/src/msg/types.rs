@@ -181,6 +181,10 @@ pub enum Message {
     ImportKey(ImportKey),
     /// 49
     ImportResult(ImportResult),
+    /// 50
+    RotateKey(RotateKey),
+    /// 51
+    RotateResult(RotateResult),
 }
 
 impl Message {
@@ -201,6 +205,8 @@ impl Message {
             Self::TotpResponse(_) => 33,
             Self::ImportKey(_) => 48,
             Self::ImportResult(_) => 49,
+            Self::RotateKey(_) => 50,
+            Self::RotateResult(_) => 51,
         }
     }
 }
@@ -429,6 +435,40 @@ impl std::fmt::Debug for ImportKey {
             .field("created", &self.created)
             .finish()
     }
+}
+
+/// RotateKey: `{0: key-id, ? 1: alg, ? 2: label}`. The phone generates a
+/// key with the old key's purpose and protection and marks the old one
+/// retiring. BLE only, like import.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RotateKey {
+    #[serde(with = "hexser")]
+    pub key_id: Vec<u8>,
+    /// The new key's algorithm; the phone picks when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub alg: Option<Alg>,
+    /// The new key's label; the phone derives one when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub label: Option<String>,
+}
+
+/// RotateResult: `{0: key-info, ? 1: [+ host fingerprint]}` or a failure.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+// UniFFI records cannot be boxed; one message at a time, so the size is moot.
+#[allow(clippy::large_enum_variant)]
+pub enum RotateResult {
+    Rotated {
+        /// The new key.
+        key: KeyInfo,
+        /// SHA256 fingerprints of the hosts the old key was used for.
+        hosts: Vec<String>,
+    },
+    Failure(Failure),
 }
 
 /// ImportResult: `{0: key-id, 1: storage, 2: protection}` or a failure.

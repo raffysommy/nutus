@@ -313,6 +313,18 @@ impl Fallback for NtfyFallback {
                         });
                     let _ = reply.send(r);
                 }
+                // Key material, new keys and TOTP stay on Bluetooth: never sent.
+                Command::Request {
+                    msg: Message::ImportKey(_) | Message::RotateKey(_) | Message::TotpRequest(_),
+                    reply,
+                    ..
+                } => {
+                    let _ = reply.send(Err(
+                        "the phone is not connected over Bluetooth; this request is never sent \
+                         over ntfy"
+                            .into(),
+                    ));
+                }
                 Command::Request { msg, limit, reply } => {
                     tracing::info!(phone = target.pairing.phone_name, "request over ntfy");
                     let _ = reply.send(request(&client, &identity, &target, msg, limit).await);

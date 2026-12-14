@@ -11,8 +11,10 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use nutus_core::msg::{
-    FailureStatus, KeyInfo, ListKeys, Message, Purpose, TotpRequest, TotpResponse,
+    Alg, FailureStatus, ImportKey, ImportResult, KeyInfo, ListKeys, Message, Protection, Purpose,
+    RotateKey, RotateResult, TotpRequest, TotpResponse,
 };
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::link::{Command, LinkStatus};
 
@@ -20,6 +22,26 @@ use crate::link::{Command, LinkStatus};
 pub const TOTP_LIMIT: Duration = Duration::from_secs(60);
 /// How long simpler requests may take.
 pub const REQUEST_LIMIT: Duration = Duration::from_secs(15);
+/// Import and rotation wait for a biometric on the phone.
+pub const KEY_LIMIT: Duration = Duration::from_secs(90);
+
+/// Private key material in an API request: hex PKCS#8, redacted in `Debug`
+/// and zeroized on drop.
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretHex(pub String);
+
+impl Drop for SecretHex {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl std::fmt::Debug for SecretHex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "kebab-case")]
@@ -35,6 +57,68 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
     },
+    /// Every key on the phone, with its metadata.
+    Keys,
+    /// Imports a private key; Bluetooth only.
+    Import {
+        pkcs8: SecretHex,
+        purpose: String,
+        protection: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created: Option<u64>,
+    },
+    /// Replaces a key (hex id, or a unique label) with a new hardware key;
+    /// Bluetooth only.
+    Rotate {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alg: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+}
+
+/// A key as `nutus keys` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyView {
+    pub id: String,
+    pub label: String,
+    pub alg: String,
+    pub purpose: String,
+    pub protection: String,
+    pub storage: String,
+    pub origin: String,
+    pub created: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retiring: bool,
+    /// `authorized_keys` line, when the key has a public key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorized_key: Option<String>,
+}
+
+impl From<&KeyInfo> for KeyView {
+    fn from(k: &KeyInfo) -> Self {
+        let authorized_key = k.public_key.as_deref().and_then(|spki| {
+            let key = nutus_core::ssh::key_from_spki(spki).ok()?;
+            Some(nutus_core::ssh::authorized_key(
+                &key,
+                &format!("{} (nutus)", k.label),
+            ))
+        });
+        Self {
+            id: hex::encode(&k.key_id),
+            label: k.label.clone(),
+            alg: k.alg.as_str().into(),
+            purpose: k.purpose.as_str().into(),
+            protection: k.protection.as_str().into(),
+            storage: k.storage.as_str().into(),
+            origin: k.origin.as_str().into(),
+            created: k.created,
+            retiring: k.retiring,
+            authorized_key,
+        }
+    }
 }
 
 /// A TOTP account as the phone reports it (no secret ever leaves the phone).
@@ -100,6 +184,15 @@ pub struct Response {
     /// Seconds the code remains valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_for: Option<u32>,
+    /// Keys (for `keys`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<KeyView>>,
+    /// The imported or new key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<KeyView>,
+    /// Hosts the rotated key was used for (SHA256 fingerprints).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts: Option<Vec<String>>,
 }
 
 impl Response {
@@ -161,6 +254,8 @@ async fn connection(
     let (r, mut w) = stream.into_split();
     let mut lines = BufReader::new(r).lines();
     while let Some(line) = lines.next_line().await? {
+        // An import line carries a private key.
+        let line = Zeroizing::new(line);
         let resp = match serde_json::from_str::<Request>(&line) {
             Err(e) => Response::err(format!("bad request: {e}")),
             Ok(Request::Status) => Response {
@@ -173,6 +268,38 @@ async fn connection(
             Ok(Request::TotpAccounts | Request::Totp { .. }) if !status.borrow().connected => {
                 Response::err(TOTP_NEEDS_BLE)
             }
+            Ok(Request::Import { .. } | Request::Rotate { .. }) if !status.borrow().connected => {
+                Response::err(KEYS_NEED_BLE)
+            }
+            Ok(Request::Keys) => match ask(
+                &commands,
+                Message::ListKeys(ListKeys { purpose: None }),
+                REQUEST_LIMIT,
+            )
+            .await
+            {
+                Ok(Message::Keys(k)) => Response {
+                    ok: true,
+                    keys: Some(
+                        k.keys
+                            .iter()
+                            .filter(|k| k.purpose != Purpose::Totp)
+                            .map(KeyView::from)
+                            .collect(),
+                    ),
+                    ..Response::default()
+                },
+                Ok(other) => Response::err(format!("unexpected response type {}", other.type_id())),
+                Err(e) => Response::err(e),
+            },
+            Ok(Request::Import {
+                pkcs8,
+                purpose,
+                protection,
+                label,
+                created,
+            }) => import(&commands, &pkcs8, &purpose, &protection, label, created).await,
+            Ok(Request::Rotate { key, alg, label }) => rotate(&commands, &key, alg, label).await,
             Ok(Request::TotpAccounts) => match totp_accounts(&commands).await {
                 Ok(a) => Response {
                     ok: true,
@@ -228,6 +355,114 @@ pub(crate) async fn ask(
         Ok(Ok(r)) => r,
         Ok(Err(_)) => Err("request dropped".into()),
         Err(_) => Err("timed out".into()),
+    }
+}
+
+/// The error for import and rotation without a BLE session.
+pub const KEYS_NEED_BLE: &str = "importing and rotating keys need the phone nearby: they go \
+     over Bluetooth only, never over ntfy";
+
+async fn import(
+    commands: &mpsc::Sender<Command>,
+    pkcs8: &SecretHex,
+    purpose: &str,
+    protection: &str,
+    label: String,
+    created: Option<u64>,
+) -> Response {
+    let Ok(der) = hex::decode(&pkcs8.0).map(Zeroizing::new) else {
+        return Response::err("bad request: pkcs8 is not hex");
+    };
+    let msg = Message::ImportKey(ImportKey {
+        purpose: Purpose::from_text(purpose),
+        protection: Protection::from_text(protection),
+        label,
+        pkcs8: der.to_vec(),
+        created,
+    });
+    let r = ask(commands, msg, KEY_LIMIT).await;
+    match r {
+        Ok(Message::ImportResult(ImportResult::Imported {
+            key_id,
+            storage,
+            protection,
+        })) => Response {
+            ok: true,
+            key: Some(KeyView {
+                id: hex::encode(key_id),
+                label: String::new(),
+                alg: String::new(),
+                purpose: purpose.to_owned(),
+                protection: protection.as_str().into(),
+                storage: storage.as_str().into(),
+                origin: "imported".into(),
+                created: created.unwrap_or_default(),
+                retiring: false,
+                authorized_key: None,
+            }),
+            ..Response::default()
+        },
+        Ok(Message::ImportResult(ImportResult::Failure(f))) => {
+            Response::err(failure_text("import", &f))
+        }
+        Ok(other) => Response::err(format!("unexpected response type {}", other.type_id())),
+        Err(e) => Response::err(e),
+    }
+}
+
+async fn rotate(
+    commands: &mpsc::Sender<Command>,
+    key: &str,
+    alg: Option<String>,
+    label: Option<String>,
+) -> Response {
+    // Resolve a label or id prefix to the key's id.
+    let keys = match ask(
+        commands,
+        Message::ListKeys(ListKeys { purpose: None }),
+        REQUEST_LIMIT,
+    )
+    .await
+    {
+        Ok(Message::Keys(k)) => k.keys,
+        Ok(other) => return Response::err(format!("unexpected response type {}", other.type_id())),
+        Err(e) => return Response::err(e),
+    };
+    let lower = key.to_lowercase();
+    let matching: Vec<&KeyInfo> = keys
+        .iter()
+        .filter(|k| k.purpose != Purpose::Totp)
+        .filter(|k| k.label == key || hex::encode(&k.key_id).starts_with(&lower))
+        .collect();
+    let target = match matching.as_slice() {
+        [one] => *one,
+        [] => return Response::err(format!("no key on the phone matches {key:?}")),
+        _ => return Response::err(format!("{key:?} matches several keys; use the id")),
+    };
+    let msg = Message::RotateKey(RotateKey {
+        key_id: target.key_id.clone(),
+        alg: alg.map(|a| Alg::from_text(&a)),
+        label,
+    });
+    match ask(commands, msg, KEY_LIMIT).await {
+        Ok(Message::RotateResult(RotateResult::Rotated { key, hosts })) => Response {
+            ok: true,
+            key: Some(KeyView::from(&key)),
+            hosts: Some(hosts),
+            ..Response::default()
+        },
+        Ok(Message::RotateResult(RotateResult::Failure(f))) => {
+            Response::err(failure_text("rotation", &f))
+        }
+        Ok(other) => Response::err(format!("unexpected response type {}", other.type_id())),
+        Err(e) => Response::err(e),
+    }
+}
+
+fn failure_text(what: &str, f: &nutus_core::msg::Failure) -> String {
+    match &f.reason {
+        Some(r) => format!("{what} refused by the phone: {r}"),
+        None => format!("{what} refused by the phone ({})", f.status.as_str()),
     }
 }
 
@@ -318,7 +553,8 @@ pub async fn call(path: &Path, req: &Request) -> std::io::Result<Response> {
         )
     })?;
     let (r, mut w) = stream.into_split();
-    let mut line = serde_json::to_vec(req).map_err(std::io::Error::other)?;
+    // May carry a private key (`import`).
+    let mut line = Zeroizing::new(serde_json::to_vec(req).map_err(std::io::Error::other)?);
     line.push(b'\n');
     w.write_all(&line).await?;
     let mut lines = BufReader::new(r).lines();

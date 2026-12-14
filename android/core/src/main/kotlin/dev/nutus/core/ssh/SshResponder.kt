@@ -43,7 +43,10 @@ data class KnownHost(
     override fun hashCode() = fingerprint.hashCode()
 }
 
-/** A signing key in the Keystore; the private key never leaves it. */
+/**
+ * A signing key in the Keystore (the private key never leaves it), or an
+ * imported Ed25519 key wrapped by a Keystore key (`storage` software).
+ */
 class SshKey(
     val id: ByteArray,
     val label: String,
@@ -56,6 +59,8 @@ class SshKey(
     /** SubjectPublicKeyInfo DER. */
     val spki: ByteArray,
     val knownHosts: List<KnownHost>,
+    /** Replaced by `nutus rotate`; kept until the user deletes it. */
+    val retiring: Boolean = false,
 ) {
     val idHex: String get() = id.toHex()
 
@@ -70,7 +75,7 @@ class SshKey(
         created = created.toULong(),
         publicKey = spki,
         totpOrigins = emptyList(),
-        retiring = false,
+        retiring = retiring,
     )
 }
 

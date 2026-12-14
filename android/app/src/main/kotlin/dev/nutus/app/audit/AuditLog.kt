@@ -86,6 +86,20 @@ class AuditLog(private val context: Context) {
         }
     }
 
+    /** Key import and rotation (`op`: import, rotate). */
+    @Synchronized
+    fun key(op: String, laptop: String, key: String, outcome: String, reason: String?) {
+        append(
+            JSONObject()
+                .put("time", System.currentTimeMillis() / 1000)
+                .put("op", op)
+                .put("laptop", laptop)
+                .put("key", key)
+                .put("outcome", outcome)
+                .apply { reason?.let { put("reason", it) } },
+        )
+    }
+
     private fun append(line: JSONObject) {
         if (file.length() > MAX_BYTES) {
             // Keep the newer half.

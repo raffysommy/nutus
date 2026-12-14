@@ -486,6 +486,115 @@
       "cbor": "a500010118310250484bcfb765ab33536cb2684265b66451031a6b1c0b4004a220656572726f722174756e737570706f72746564206b65792074797065"
     },
     {
+      "name": "rotate-key",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "key_id": "c60e51e52ddc4598a034f5d82d9650a4"
+        },
+        "id": "4734ef80589905af37ff9d49d38b3c1f",
+        "ts": 1797000000,
+        "type": "rotate-key",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 50, 2: h'4734ef80589905af37ff9d49d38b3c1f', 3: 1797000000, 4: {0: h'c60e51e52ddc4598a034f5d82d9650a4'}}",
+      "cbor": "a5000101183202504734ef80589905af37ff9d49d38b3c1f031a6b1c0b4004a10050c60e51e52ddc4598a034f5d82d9650a4"
+    },
+    {
+      "name": "rotate-key/alg-label",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "alg": "ecdsa-p256",
+          "key_id": "c60e51e52ddc4598a034f5d82d9650a4",
+          "label": "git 2026"
+        },
+        "id": "4734ef80589905af37ff9d49d38b3c1f",
+        "ts": 1797000000,
+        "type": "rotate-key",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 50, 2: h'4734ef80589905af37ff9d49d38b3c1f', 3: 1797000000, 4: {0: h'c60e51e52ddc4598a034f5d82d9650a4', 1: \"ecdsa-p256\", 2: \"git 2026\"}}",
+      "cbor": "a5000101183202504734ef80589905af37ff9d49d38b3c1f031a6b1c0b4004a30050c60e51e52ddc4598a034f5d82d9650a4016a65636473612d7032353602686769742032303236"
+    },
+    {
+      "name": "rotate-result/rotated",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "rotated": {
+            "hosts": [
+              "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+              "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s"
+            ],
+            "key": {
+              "alg": "ecdsa-p256",
+              "created": 1797000000,
+              "key_id": "6f2a46ce855c13aa60161297575848c6",
+              "label": "git 2026",
+              "origin": "generated",
+              "protection": "app-policy",
+              "public_key": "c472351fa202ea1a5bd2d034af96b56c47c0a64bea3d93654463abddb4637824a6f5233b0e602092e2b445c6d04114afb03d22f75725decacc99c7d57fc2cbb7c3cfb3dc3a38cdf52246c87a1ab082ec74115b47379aff25d718e6",
+              "purpose": "git-ssh",
+              "storage": "strongbox"
+            }
+          }
+        },
+        "id": "4734ef80589905af37ff9d49d38b3c1f",
+        "ts": 1797000000,
+        "type": "rotate-result",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 51, 2: h'4734ef80589905af37ff9d49d38b3c1f', 3: 1797000000, 4: {0: {0: h'6f2a46ce855c13aa60161297575848c6', 1: \"ecdsa-p256\", 2: \"git-ssh\", 3: \"app-policy\", 4: \"strongbox\", 5: \"generated\", 6: \"git 2026\", 7: 1797000000, 8: h'c472351fa202ea1a5bd2d034af96b56c47c0a64bea3d93654463abddb4637824a6f5233b0e602092e2b445c6d04114afb03d22f75725decacc99c7d57fc2cbb7c3cfb3dc3a38cdf52246c87a1ab082ec74115b47379aff25d718e6'}, 1: [\"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU\", \"SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s\"]}}",
+      "cbor": "a5000101183302504734ef80589905af37ff9d49d38b3c1f031a6b1c0b4004a200a900506f2a46ce855c13aa60161297575848c6016a65636473612d7032353602676769742d737368036a6170702d706f6c69637904697374726f6e67626f78056967656e65726174656406686769742032303236071a6b1c0b4008585bc472351fa202ea1a5bd2d034af96b56c47c0a64bea3d93654463abddb4637824a6f5233b0e602092e2b445c6d04114afb03d22f75725decacc99c7d57fc2cbb7c3cfb3dc3a38cdf52246c87a1ab082ec74115b47379aff25d718e6018278325348413235363a3437444551706a38484253612b2f54496d572b354a4365755165526b6d354e4d704a575a4733685375465578325348413235363a754e69567a746b73437344686363307539653842756a51585655704b5a4944544d637a43766a3374443273"
+    },
+    {
+      "name": "rotate-result/no-hosts",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "rotated": {
+            "hosts": [],
+            "key": {
+              "alg": "ed25519",
+              "created": 1797000000,
+              "key_id": "6f2a46ce855c13aa60161297575848c6",
+              "label": "laptop",
+              "origin": "generated",
+              "protection": "per-use",
+              "public_key": "89bd3e74846bf20a36d9d59c27dbb18b1527f97ac9c3633600127f69b1c16194e2efce5c3b7371c57a2bfd00",
+              "purpose": "ssh-auth",
+              "storage": "tee"
+            }
+          }
+        },
+        "id": "4734ef80589905af37ff9d49d38b3c1f",
+        "ts": 1797000000,
+        "type": "rotate-result",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 51, 2: h'4734ef80589905af37ff9d49d38b3c1f', 3: 1797000000, 4: {0: {0: h'6f2a46ce855c13aa60161297575848c6', 1: \"ed25519\", 2: \"ssh-auth\", 3: \"per-use\", 4: \"tee\", 5: \"generated\", 6: \"laptop\", 7: 1797000000, 8: h'89bd3e74846bf20a36d9d59c27dbb18b1527f97ac9c3633600127f69b1c16194e2efce5c3b7371c57a2bfd00'}}}",
+      "cbor": "a5000101183302504734ef80589905af37ff9d49d38b3c1f031a6b1c0b4004a100a900506f2a46ce855c13aa60161297575848c601676564323535313902687373682d6175746803677065722d7573650463746565056967656e65726174656406666c6170746f70071a6b1c0b4008582c89bd3e74846bf20a36d9d59c27dbb18b1527f97ac9c3633600127f69b1c16194e2efce5c3b7371c57a2bfd00"
+    },
+    {
+      "name": "rotate-result/failure",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "failure": {
+            "reason": "not over ntfy",
+            "status": "denied"
+          }
+        },
+        "id": "4734ef80589905af37ff9d49d38b3c1f",
+        "ts": 1797000000,
+        "type": "rotate-result",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 51, 2: h'4734ef80589905af37ff9d49d38b3c1f', 3: 1797000000, 4: {-1: \"denied\", -2: \"not over ntfy\"}}",
+      "cbor": "a5000101183302504734ef80589905af37ff9d49d38b3c1f031a6b1c0b4004a2206664656e696564216d6e6f74206f766572206e746679"
+    },
+    {
       "name": "open-enum/unknown-purpose",
       "kind": "envelope",
       "value": {

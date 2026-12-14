@@ -35,6 +35,7 @@ import dev.nutus.app.keys.Vault
 import dev.nutus.core.bleAdvTag
 import dev.nutus.core.blePairingAdvTag
 import dev.nutus.core.link.LinkEvent
+import dev.nutus.app.keys.KeyRequests
 import dev.nutus.app.push.Push
 import dev.nutus.core.link.NtfyLink
 import dev.nutus.core.link.PhoneLink
@@ -44,6 +45,7 @@ import dev.nutus.core.proto.Alg
 import dev.nutus.core.proto.Failure
 import dev.nutus.core.proto.FailureStatus
 import dev.nutus.core.proto.ImportResult
+import dev.nutus.core.proto.RotateResult
 import dev.nutus.core.proto.Message
 import dev.nutus.core.proto.PairingQr
 import dev.nutus.core.proto.Keys
@@ -76,6 +78,7 @@ class NutusService : Service() {
     private lateinit var audit: AuditLog
     private lateinit var settings: NutusSettings
     private lateinit var ntfy: NtfyLink
+    private lateinit var keyRequests: KeyRequests
     private var unlockReceiver: BroadcastReceiver? = null
     private var bluetoothReceiver: BroadcastReceiver? = null
     private val phoneName: String by lazy {
@@ -100,7 +103,9 @@ class NutusService : Service() {
             val vault = Vault(this)
             keys = PhoneKeys(vault)
             totp = TotpStore(vault)
-            signKeys = SshKeys(vault)
+            // Test hook, debug builds only: `adb shell run-as dev.nutus.app touch files/force-wrapped-ed25519`.
+            val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+            signKeys = SshKeys(vault) { debuggable && java.io.File(filesDir, "force-wrapped-ed25519").exists() }
         } catch (e: Exception) {
             Log.e(TAG, "cannot load keys", e)
             Nutus.update { it.copy(error = "Cannot load this phone's keys: ${e.message}") }
@@ -138,6 +143,13 @@ class NutusService : Service() {
                 audit.totp(e)
                 saveUsage()
             },
+        )
+        keyRequests = KeyRequests(
+            keys = signKeys,
+            approvals = approvals,
+            worker = worker,
+            record = audit::key,
+            changed = { Nutus.update { it.copy(sshKeys = signKeys.all) } },
         )
         loadUsage()
         gatt = GattServer(this, worker, { pairing != null }, ::handlerFor) {
@@ -329,12 +341,21 @@ class NutusService : Service() {
             )
             is Message.TotpRequest -> responder.request(laptop, msg.v1, via) { reply(Message.TotpResponse(it)) }
             is Message.SignRequest -> ssh.request(laptop, msg.v1, via) { reply(Message.SignResponse(it)) }
-            is Message.ImportKey -> reply(Message.ImportResult(ImportResult.Failure(notYet())))
+            // Proximity only: NtfyLink refuses these before they get here.
+            is Message.ImportKey -> if (via == Via.BLE) {
+                keyRequests.import(laptop, msg.v1) { reply(Message.ImportResult(it)) }
+            } else {
+                msg.v1.pkcs8.fill(0)
+                reply(Message.ImportResult(ImportResult.Failure(Failure(FailureStatus.Denied, "not over ntfy"))))
+            }
+            is Message.RotateKey -> if (via == Via.BLE) {
+                keyRequests.rotate(laptop, msg.v1) { reply(Message.RotateResult(it)) }
+            } else {
+                reply(Message.RotateResult(RotateResult.Failure(Failure(FailureStatus.Denied, "not over ntfy"))))
+            }
             else -> {}
         }
     }
-
-    private fun notYet() = Failure(FailureStatus.Error, "not supported by this version of the app")
 
     /** Network time where the platform has it (API 33+), else the system clock. */
     private fun networkTime(): Long {
