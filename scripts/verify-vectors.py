@@ -627,6 +627,31 @@ def ssh_auth(data, key, flags, binds):
     return {"user": user.decode(), "destination": hosts[-1], "hops": hosts[:-1]}
 
 
+def sshsig_check(data, key, flags, namespaces):
+    """OpenSSH PROTOCOL.sshsig signed data, checked as protocol/ssh.md says."""
+    if not data.startswith(b"SSHSIG"):
+        raise SshError("not-sshsig")
+    try:
+        ns, i = ssh_read(data, 6)
+        reserved, i = ssh_read(data, i)
+        hash_alg, i = ssh_read(data, i)
+        digest, i = ssh_read(data, i)
+        ns, hash_alg = ns.decode(), hash_alg.decode()
+    except (SshError, UnicodeDecodeError):
+        raise SshError("not-sshsig")
+    if i != len(data) or not ns or reserved:
+        raise SshError("not-sshsig")
+    if (hash_alg, len(digest)) not in (("sha256", 32), ("sha512", 64)):
+        raise SshError("bad-hash")
+    if ns not in namespaces:
+        raise SshError("namespace")
+    name, _ = ssh_key(key)
+    ok = bool(flags & 6) if name == "ssh-rsa" else not flags & 6
+    if not ok:
+        raise SshError("alg-mismatch")
+    return {"namespace": ns, "hash_alg": hash_alg}
+
+
 def outcome(fn, *args):
     try:
         return fn(*args), None
@@ -658,6 +683,10 @@ def verify_ssh(protocol):
     for v in data["auth"]:
         got = outcome(ssh_auth, h(v["data"]), h(v["key"]), v["flags"], v["binds"])
         check(got == (v.get("result"), v.get("error")), f"ssh: auth {v['name']}")
+    for v in data["sshsig"]:
+        got = outcome(sshsig_check, h(v["data"]), h(v["key"]), v["flags"], v["namespaces"])
+        want = ({"namespace": v["namespace"], "hash_alg": v["hash_alg"]} if "namespace" in v else None, v.get("error"))
+        check(got == want, f"ssh: sshsig {v['name']}")
 
 
 def main():

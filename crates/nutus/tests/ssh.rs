@@ -23,6 +23,10 @@ use tokio::sync::{mpsc, watch};
 const P256_SPKI_PREFIX: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
 
 fn phone_key(id: u8) -> (KeyInfo, p256::ecdsa::SigningKey) {
+    phone_key_for(id, Purpose::SshAuth)
+}
+
+fn phone_key_for(id: u8, purpose: Purpose) -> (KeyInfo, p256::ecdsa::SigningKey) {
     let signer = p256::ecdsa::SigningKey::from_slice(&[id; 32]).unwrap();
     let point = signer.verifying_key().to_sec1_point(false);
     let spki = [
@@ -34,7 +38,7 @@ fn phone_key(id: u8) -> (KeyInfo, p256::ecdsa::SigningKey) {
         KeyInfo {
             key_id: vec![id; 16],
             alg: Alg::EcdsaP256,
-            purpose: Purpose::SshAuth,
+            purpose,
             protection: Protection::Window,
             storage: Storage::StrongBox,
             origin: KeyOrigin::Generated,
@@ -297,6 +301,125 @@ async fn lists_from_the_cache_while_the_phone_is_away() {
     let mut s = UnixStream::connect(&sock).await.unwrap();
     assert_eq!(
         call(&mut s, &sign_msg(&key, &userauth(&[1; 32], &key))).await,
+        [5]
+    );
+}
+
+/// `ssh-keygen -Y` with the agent at `sock`: what Git runs to sign.
+fn keygen(sock: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
+    use std::io::Write;
+    let mut child = std::process::Command::new("ssh-keygen")
+        .args(args)
+        .env("SSH_AUTH_SOCK", sock)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("ssh-keygen (OpenSSH) is needed for this test");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_signs_through_ssh_keygen() {
+    let (dir, sock, phone) = agent(vec![phone_key(1), phone_key_for(2, Purpose::GitSsh)]).await;
+    let keys = list(&sock).await;
+    assert_eq!(keys[1].1, "key 2 (nutus, git signing)");
+    // Git passes the public key in a file (`user.signingkey` "key::...").
+    let line = |blob: &[u8]| {
+        format!(
+            "ecdsa-sha2-nistp256 {}",
+            ssh::authorized_key(&ssh::parse_key(blob).unwrap(), "")
+                .split(' ')
+                .nth(1)
+                .unwrap()
+        )
+    };
+    let git_pub = dir.path().join("git.pub");
+    std::fs::write(&git_pub, line(&keys[1].0)).unwrap();
+    let signers = dir.path().join("allowed_signers");
+    std::fs::write(
+        &signers,
+        format!("me@example.com namespaces=\"git\" {}\n", line(&keys[1].0)),
+    )
+    .unwrap();
+
+    let s = sock.clone();
+    let p = git_pub.clone();
+    let sign = move |ns: &'static str| {
+        let (s, p) = (s.clone(), p.clone());
+        tokio::task::spawn_blocking(move || {
+            keygen(
+                &s,
+                &["-Y", "sign", "-n", ns, "-f", p.to_str().unwrap()],
+                b"tree 0\n",
+            )
+        })
+    };
+    let out = sign("git").await.unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sig = dir.path().join("commit.sig");
+    std::fs::write(&sig, &out.stdout).unwrap();
+    let (s2, a, f) = (sock.clone(), signers.clone(), sig.clone());
+    let verify = tokio::task::spawn_blocking(move || {
+        keygen(
+            &s2,
+            &[
+                "-Y",
+                "verify",
+                "-f",
+                a.to_str().unwrap(),
+                "-I",
+                "me@example.com",
+                "-n",
+                "git",
+                "-s",
+                f.to_str().unwrap(),
+            ],
+            b"tree 0\n",
+        )
+    })
+    .await
+    .unwrap();
+    assert!(
+        verify.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    let seen = phone.sshsig_seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].namespace, "git");
+
+    // Another namespace: refused by the agent before the phone.
+    let out = sign("file").await.unwrap();
+    assert!(!out.status.success());
+    assert_eq!(phone.sshsig_seen.lock().unwrap().len(), 1);
+
+    // The SSH key never signs SSHSIG data, the Git key never logs in.
+    let ssh_pub = dir.path().join("ssh.pub");
+    std::fs::write(&ssh_pub, line(&keys[0].0)).unwrap();
+    let (s3, p3) = (sock.clone(), ssh_pub.clone());
+    let out = tokio::task::spawn_blocking(move || {
+        keygen(
+            &s3,
+            &["-Y", "sign", "-n", "git", "-f", p3.to_str().unwrap()],
+            b"x",
+        )
+    })
+    .await
+    .unwrap();
+    assert!(!out.status.success());
+    let mut c = UnixStream::connect(&sock).await.unwrap();
+    assert_eq!(
+        call(
+            &mut c,
+            &sign_msg(&keys[1].0, &userauth(&[1; 32], &keys[1].0))
+        )
+        .await,
         [5]
     );
 }

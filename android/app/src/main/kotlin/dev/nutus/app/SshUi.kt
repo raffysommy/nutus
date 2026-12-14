@@ -35,12 +35,13 @@ import dev.nutus.app.service.Nutus
 import dev.nutus.app.service.UiState
 import dev.nutus.core.proto.Alg
 import dev.nutus.core.proto.Protection
+import dev.nutus.core.proto.Purpose
 import dev.nutus.core.ssh.KnownHost
 import dev.nutus.core.ssh.SshKey
 import dev.nutus.core.sshAuthorizedKey
 import dev.nutus.core.sshFingerprintSpki
 
-/** SSH keys: create, copy the public key, known hosts, remove. */
+/** SSH login and Git signing keys: create, copy the public key, known hosts, remove. */
 @Composable
 fun SshSection(s: UiState) {
     var creating by remember { mutableStateOf(false) }
@@ -54,7 +55,7 @@ fun SshSection(s: UiState) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(k.label, style = MaterialTheme.typography.titleSmall)
                 Text(
-                    stringResource(R.string.ssh_key_line, algName(k.alg), storageName(k.storage), SshKeys.protectionText(k.protection)),
+                    stringResource(R.string.ssh_key_line, purposeName(k.purpose), algName(k.alg), storageName(k.storage), SshKeys.protectionText(k.protection)),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Text(
@@ -62,10 +63,11 @@ fun SshSection(s: UiState) {
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                Text(pluralStringResource(R.plurals.ssh_known_hosts, k.knownHosts.size, k.knownHosts.size), style = MaterialTheme.typography.bodySmall)
+                val login = k.purpose == Purpose.SshAuth
+                if (login) Text(pluralStringResource(R.plurals.ssh_known_hosts, k.knownHosts.size, k.knownHosts.size), style = MaterialTheme.typography.bodySmall)
                 Row {
                     TextButton(onClick = { copyPublicKey(context, k) }) { Text(stringResource(R.string.ssh_copy)) }
-                    TextButton(onClick = { hosts = k }) { Text(stringResource(R.string.ssh_hosts)) }
+                    if (login) TextButton(onClick = { hosts = k }) { Text(stringResource(R.string.ssh_hosts)) }
                     TextButton(onClick = { removing = k }) { Text(stringResource(R.string.remove)) }
                 }
             }
@@ -121,17 +123,25 @@ private fun copyPublicKey(context: Context, k: SshKey) {
     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(k.label, line))
 }
 
+@Composable
+private fun purposeName(p: Purpose) = when (p) {
+    Purpose.SshAuth -> stringResource(R.string.purpose_login)
+    Purpose.GitSsh -> stringResource(R.string.purpose_git)
+    else -> p.toString()
+}
+
 private fun algName(alg: Alg) = when (alg) {
     Alg.Ed25519 -> "Ed25519"
     Alg.EcdsaP256 -> "ECDSA P-256"
     else -> alg.toString()
 }
 
-/** Purpose `ssh-auth`; algorithm and protection chosen once, at creation. */
+/** Purpose (`ssh-auth` or `git-ssh`), algorithm and protection: chosen once, at creation. */
 @Composable
 private fun CreateKeyDialog(onDone: () -> Unit) {
     var label by remember { mutableStateOf("") }
     var alg by remember { mutableStateOf<Alg>(Alg.EcdsaP256) }
+    var purpose by remember { mutableStateOf<Purpose>(Purpose.SshAuth) }
     var protection by remember { mutableStateOf<Protection>(Protection.Window) }
     AlertDialog(
         onDismissRequest = onDone,
@@ -139,19 +149,33 @@ private fun CreateKeyDialog(onDone: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(label, { label = it }, label = { Text(stringResource(R.string.ssh_label)) }, singleLine = true)
+                Text(stringResource(R.string.ssh_purpose), style = MaterialTheme.typography.labelLarge)
+                Choice(purpose == Purpose.SshAuth, stringResource(R.string.purpose_login_long)) {
+                    purpose = Purpose.SshAuth
+                    protection = Protection.Window
+                }
+                Choice(purpose == Purpose.GitSsh, stringResource(R.string.purpose_git_long)) {
+                    purpose = Purpose.GitSsh
+                    protection = Protection.AppPolicy
+                }
                 Text(stringResource(R.string.ssh_alg), style = MaterialTheme.typography.labelLarge)
                 Choice(alg == Alg.EcdsaP256, stringResource(R.string.ssh_alg_p256)) { alg = Alg.EcdsaP256 }
                 if (SshKeys.ed25519Available) Choice(alg == Alg.Ed25519, stringResource(R.string.ssh_alg_ed25519)) { alg = Alg.Ed25519 }
                 Text(stringResource(R.string.ssh_protection), style = MaterialTheme.typography.labelLarge)
-                Choice(protection == Protection.Window, stringResource(R.string.ssh_window)) { protection = Protection.Window }
-                Choice(protection == Protection.PerUse, stringResource(R.string.ssh_per_use)) { protection = Protection.PerUse }
-                Choice(protection == Protection.AppPolicy, stringResource(R.string.ssh_app_policy)) { protection = Protection.AppPolicy }
+                if (purpose == Purpose.GitSsh) {
+                    Choice(protection == Protection.AppPolicy, stringResource(R.string.git_app_policy)) { protection = Protection.AppPolicy }
+                    Choice(protection == Protection.PerUse, stringResource(R.string.git_per_use)) { protection = Protection.PerUse }
+                } else {
+                    Choice(protection == Protection.Window, stringResource(R.string.ssh_window)) { protection = Protection.Window }
+                    Choice(protection == Protection.PerUse, stringResource(R.string.ssh_per_use)) { protection = Protection.PerUse }
+                    Choice(protection == Protection.AppPolicy, stringResource(R.string.ssh_app_policy)) { protection = Protection.AppPolicy }
+                }
                 Text(stringResource(R.string.ssh_fixed), style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
             Button(
-                onClick = { Nutus.service?.generateKey(label.trim(), alg, protection); onDone() },
+                onClick = { Nutus.service?.generateKey(label.trim(), purpose, alg, protection); onDone() },
                 enabled = label.isNotBlank(),
             ) { Text(stringResource(R.string.ssh_create_button)) }
         },

@@ -81,6 +81,8 @@ class SshResponderJvmTest {
         val needsAuth: Boolean = false,
     ) {
         val asked = mutableListOf<SshView>()
+        val gitAsked = mutableListOf<GitView>()
+        var clock = 1_800_000_000L
         val remembered = mutableListOf<Pair<String, Boolean>>()
         val events = mutableListOf<SshEvent>()
         var replies = mutableListOf<SignResponse>()
@@ -94,16 +96,23 @@ class SshResponderJvmTest {
                     return SignOutcome.Signed(Signature.getInstance("SHA256withECDSA").run { initSign(user.private); update(data); sign() })
                 }
             },
-            now = { 1_800_000_000 },
+            now = { clock },
             sinceUnlock = { sinceUnlock },
             unlockWindow = { 3600 },
             paused = { false },
-            approver = { view, crypto, done ->
-                asked += view
-                when (answer) {
+            approver = object : SshApprover {
+                fun answer(crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) = when (answer) {
                     true -> done(true, SshApproval(trustAlways, crypto))
                     false -> done(false, null)
                     null -> done(null, null)
+                }
+                override fun ask(view: SshView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) {
+                    asked += view
+                    answer(crypto, done)
+                }
+                override fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) {
+                    gitAsked += view
+                    answer(crypto, done)
                 }
             },
             remember = { _, host: SshHost, trust -> remembered += host.fingerprint to trust },
@@ -115,6 +124,84 @@ class SshResponderJvmTest {
             responder.request(laptop, req, Via.BLE) { replies += it }
             return replies.single()
         }
+
+        /** A Git signature request (`ssh-keygen -Y sign`). */
+        fun git(data: ByteArray, via: Via = Via.BLE, purpose: Purpose = Purpose.GitSsh): SignResponse {
+            replies.clear()
+            val req = SignRequest(key.id, purpose, SignPayload(PayloadKind.Sshsig, data, null), 0u, emptyList(), listOf(ContextField("client", "ssh-keygen")))
+            responder.request(laptop, req, via) { replies += it }
+            return replies.single()
+        }
+    }
+
+    private fun sshsig(namespace: String = "git", hashAlg: String = "sha512", hash: ByteArray = ByteArray(64) { 9 }): ByteArray =
+        ByteArrayOutputStream().also {
+            it.write("SSHSIG".toByteArray())
+            string(it, namespace.toByteArray())
+            string(it, ByteArray(0))
+            string(it, hashAlg.toByteArray())
+            string(it, hash)
+        }.toByteArray()
+
+    private fun gitKey(protection: Protection = Protection.AppPolicy) = key(protection, purpose = Purpose.GitSsh)
+
+    @Test
+    fun gitSignsAutomaticallyOverBleWhenUnlockedRecently() {
+        val rig = Rig(gitKey())
+        val data = sshsig()
+        verifies(rig.git(data), data)
+        assertTrue(rig.gitAsked.isEmpty())
+        assertEquals("git", rig.events.single().namespace)
+        assertEquals("automatic", rig.events.single().outcome)
+    }
+
+    @Test
+    fun oneApprovalOpensTenMinutes() {
+        val rig = Rig(gitKey(), sinceUnlock = null)
+        val data = sshsig()
+        // 30 commits in a rebase: one approval.
+        repeat(30) { verifies(rig.git(data), data); rig.clock += 5 }
+        val view = rig.gitAsked.single()
+        assertEquals("git", view.namespace)
+        assertEquals("sha512", view.hashAlg)
+        assertEquals(listOf(ContextField("client", "ssh-keygen")), view.reported)
+        assertEquals(listOf("approved") + List(29) { "automatic" }, rig.events.map { it.outcome })
+        // Ten minutes after the approval, it asks again; away from the phone too.
+        rig.clock += 600
+        verifies(rig.git(data, via = Via.NTFY), data)
+        assertEquals(2, rig.gitAsked.size)
+    }
+
+    @Test
+    fun gitAwayAsksAndPerUseAlwaysAsks() {
+        val away = Rig(gitKey())
+        verifies(away.git(sshsig(), via = Via.NTFY), sshsig())
+        assertEquals(1, away.gitAsked.size)
+        val perUse = Rig(gitKey(Protection.PerUse))
+        repeat(2) { verifies(perUse.git(sshsig()), sshsig()) }
+        assertEquals(2, perUse.gitAsked.size)
+        val declined = Rig(gitKey(), sinceUnlock = null, answer = false)
+        assertEquals(FailureStatus.Denied, (declined.git(sshsig()) as SignResponse.Failure).v1.status)
+        // A decline opens nothing.
+        declined.git(sshsig())
+        assertEquals(2, declined.gitAsked.size)
+    }
+
+    @Test
+    fun gitRefusals() {
+        fun denied(r: SignResponse) = assertEquals("$r", FailureStatus.Denied, (r as SignResponse.Failure).v1.status)
+        // Other namespaces, malformed data, logins with a Git key, SSHSIG with an SSH key.
+        denied(Rig(gitKey()).git(sshsig(namespace = "file")))
+        denied(Rig(gitKey()).git(sshsig(hashAlg = "md5")))
+        denied(Rig(gitKey()).git(sshsig(hash = ByteArray(32))))
+        denied(Rig(gitKey()).git(userauth(sidA)))
+        denied(Rig(gitKey()).sign(userauth(sidA), emptyList()))
+        denied(Rig(key()).git(sshsig(), purpose = Purpose.SshAuth))
+        denied(Rig(key()).git(sshsig()))
+        val rig = Rig(gitKey())
+        rig.git(sshsig(namespace = "file"))
+        assertTrue(rig.gitAsked.isEmpty())
+        assertEquals("refused", rig.events.single().outcome)
     }
 
     private fun verifies(r: SignResponse, data: ByteArray) {

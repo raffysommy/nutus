@@ -28,6 +28,8 @@ pub struct FakePhone {
     pub ssh: Vec<(KeyInfo, p256::ecdsa::SigningKey)>,
     /// What each SSH sign request was verified to be.
     pub ssh_seen: std::sync::Mutex<Vec<nutus_core::ssh::AuthCheck>>,
+    /// What each SSHSIG sign request was verified to be.
+    pub sshsig_seen: std::sync::Mutex<Vec<nutus_core::ssh::SshsigCheck>>,
 }
 
 /// What a phone-side run saw.
@@ -73,15 +75,27 @@ impl FakePhone {
         let Some((k, signer)) = self.ssh.iter().find(|(k, _)| k.key_id == r.key_id) else {
             return denied("unknown key".into());
         };
-        if r.purpose != k.purpose || r.payload.kind != nutus_core::msg::PayloadKind::Ssh {
-            return denied("wrong purpose".into());
-        }
+        use nutus_core::msg::{PayloadKind, Purpose};
         let blob = nutus_core::ssh::key_blob(
             &nutus_core::ssh::key_from_spki(k.public_key.as_deref().unwrap()).unwrap(),
         );
-        match nutus_core::ssh::check_auth(&r.payload.data, &blob, r.flags, &r.session_binds) {
-            Ok(c) => self.ssh_seen.lock().unwrap().push(c),
-            Err(e) => return denied(e.code().into()),
+        match (&k.purpose, &r.payload.kind) {
+            _ if r.purpose != k.purpose => return denied("wrong purpose".into()),
+            (Purpose::SshAuth, PayloadKind::Ssh) => {
+                match nutus_core::ssh::check_auth(&r.payload.data, &blob, r.flags, &r.session_binds)
+                {
+                    Ok(c) => self.ssh_seen.lock().unwrap().push(c),
+                    Err(e) => return denied(e.code().into()),
+                }
+            }
+            (Purpose::GitSsh, PayloadKind::Sshsig) => {
+                let git = [nutus_core::ssh::NAMESPACE_GIT.to_owned()];
+                match nutus_core::ssh::check_sshsig(&r.payload.data, &blob, r.flags, &git) {
+                    Ok(c) => self.sshsig_seen.lock().unwrap().push(c),
+                    Err(e) => return denied(e.code().into()),
+                }
+            }
+            _ => return denied("wrong purpose".into()),
         }
         let sig: p256::ecdsa::Signature = signature::Signer::sign(signer, &r.payload.data);
         let ssh = nutus_core::ssh::ssh_signature(&k.alg, sig.to_der().as_bytes(), r.flags).unwrap();
@@ -97,6 +111,7 @@ impl FakePhone {
             totp: Vec::new(),
             ssh: Vec::new(),
             ssh_seen: std::sync::Mutex::new(Vec::new()),
+            sshsig_seen: std::sync::Mutex::new(Vec::new()),
         }
     }
 

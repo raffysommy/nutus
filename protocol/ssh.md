@@ -60,6 +60,45 @@ In this order; the first failure is the error code.
 The user name, service and anything in the context are reported by the
 laptop and shown as such.
 
+## SSHSIG (`git-ssh` keys)
+
+Git signs through `ssh-keygen -Y sign`, which asks the agent to sign the
+SSHSIG data (OpenSSH `PROTOCOL.sshsig`). The laptop sends it as
+`sign-request` for a `git-ssh` key, payload kind `sshsig`, `data` the bytes
+the agent client asked to sign, `flags` the agent flags, no session
+bindings. The phone checks, in this order:
+
+1. `data` must be exactly `byte[6] "SSHSIG", string namespace, string
+   reserved, string hash-algorithm, string hash` with a non-empty UTF-8
+   namespace and an empty `reserved` → else `not-sshsig`.
+2. The hash algorithm must be `sha256` with a 32-byte hash or `sha512`
+   with a 64-byte hash → `bad-hash`.
+3. The namespace must be one the phone allows for the key; by default only
+   `git` → `namespace`.
+4. The flags must suit the key: for RSA flag 2 or 4 (`rsa-sha2-256`,
+   `rsa-sha2-512`; SHA-1 is refused), for other keys none of them →
+   `alg-mismatch`.
+
+The namespace is shown as **verified**: a signature over SSHSIG data cannot
+serve as an SSH authentication (the data starts with `SSHSIG`, never a
+session identifier), and a `git` signature cannot be used for another
+namespace. What is signed (the commit) is only a hash, so the phone shows
+the laptop's context (client process) as reported.
+
+An `ssh-auth` key never signs SSHSIG data (`sshsig` in the checks above)
+and a `git-ssh` key never signs anything else.
+
+The laptop's agent lists `git-ssh` keys with `ssh-auth` keys (comment
+`<label> (nutus, git signing)`), sends SSHSIG data only for `git-ssh` keys
+(`purpose` `git-ssh`, kind `sshsig`, no session binds) and other data only
+for `ssh-auth` keys.
+
+The approval policy (`policy::git`): paused or over 200 signatures in
+10 minutes asks; a `per-use` key always asks; within 600 s of an approval
+for the same laptop and key it is automatic over any transport; over BLE it
+is automatic if the phone was unlocked within the hour; otherwise it asks,
+and the approval opens the 600 s window. A refusal opens nothing.
+
 ## Signature
 
 The Keystore returns DER `ECDSA-Sig-Value` (ECDSA), 64 raw bytes (Ed25519)

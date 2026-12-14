@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `nutus`: one binary, dispatched by argv[0] to the daemon/CLI, the
-//! `gpg.program` shim (`nutus-gpg`) and the native messaging host
-//! (`nutus-native-host`). The shim arrives in a later phase.
+//! `gpg.program` shim (`nutus-gpg`), the native messaging host
+//! (`nutus-native-host`) and Git's `gpg.ssh.program` (`nutus-ssh-keygen`).
+//! The gpg shim arrives in a later phase.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -21,6 +22,7 @@ enum Personality {
     Cli,
     Gpg,
     NativeHost,
+    SshKeygen,
 }
 
 fn personality(argv0: &str) -> Personality {
@@ -31,6 +33,7 @@ fn personality(argv0: &str) -> Personality {
     match name {
         "nutus-gpg" => Personality::Gpg,
         "nutus-native-host" => Personality::NativeHost,
+        "nutus-ssh-keygen" => Personality::SshKeygen,
         _ => Personality::Cli,
     }
 }
@@ -73,6 +76,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: SshCmd,
     },
+    /// Git commit and tag signing with the phone.
+    Git {
+        #[command(subcommand)]
+        cmd: GitCmd,
+    },
     /// TOTP codes from the phone.
     Totp {
         #[command(subcommand)]
@@ -106,6 +114,26 @@ enum SshCmd {
 }
 
 #[derive(Debug, Subcommand)]
+enum GitCmd {
+    /// Sign commits and tags with the phone's Git signing key (SSH
+    /// signatures): writes the Git settings and an allowed_signers file.
+    Setup {
+        /// The key's label or fingerprint prefix, when the phone has several.
+        #[arg(long)]
+        key: Option<String>,
+        /// Email for allowed_signers (default: git config user.email).
+        #[arg(long)]
+        email: Option<String>,
+        /// Configure the current repository only, not your global settings.
+        #[arg(long)]
+        local: bool,
+        /// Print what would change without changing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum TotpCmd {
     /// List the phone's TOTP accounts and the sites each is allowed on.
     List,
@@ -128,6 +156,7 @@ fn main() -> ExitCode {
                 _browser_args: std::env::args().skip(1).collect(),
             },
         },
+        Personality::SshKeygen => return ssh_keygen(),
         Personality::Gpg => {
             eprintln!("{argv0}: not implemented in this release");
             return ExitCode::from(2);
@@ -228,6 +257,15 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
             }
             Ok(())
         }
+        Cmd::Git {
+            cmd:
+                GitCmd::Setup {
+                    key,
+                    email,
+                    local,
+                    dry_run,
+                },
+        } => git_setup(&paths, key.as_deref(), email, local, dry_run).await,
         Cmd::SetupBrowser { remove, chrome_ids } => setup_browser(remove, &chrome_ids),
         // Messages go to the browser on stdout: nothing else may be printed there.
         Cmd::NativeHost { .. } => Ok(nutus::native_host::run(&paths.socket()).await?),
@@ -275,6 +313,121 @@ async fn totp(paths: &Paths, cmd: TotpCmd) -> Result<(), Error> {
     }
     if let Some(code) = r.code {
         println!("{code}  (valid for {} s)", r.valid_for.unwrap_or_default());
+    }
+    Ok(())
+}
+
+/// Git's `gpg.ssh.program`: `ssh-keygen` with the nutus agent, whatever
+/// `SSH_AUTH_SOCK` the user has.
+fn ssh_keygen() -> ExitCode {
+    let sock = match Paths::discover() {
+        Ok(p) => nutus::ssh_agent::socket(&p),
+        Err(e) => {
+            eprintln!("nutus-ssh-keygen: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut cmd = std::process::Command::new("ssh-keygen");
+    cmd.args(std::env::args_os().skip(1))
+        .env("SSH_AUTH_SOCK", sock);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let e = cmd.exec();
+        eprintln!("nutus-ssh-keygen: cannot run ssh-keygen: {e}");
+        ExitCode::from(2)
+    }
+    #[cfg(not(unix))]
+    match cmd.status() {
+        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(2)).unwrap_or(2)),
+        Err(e) => {
+            eprintln!("nutus-ssh-keygen: cannot run ssh-keygen: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn git_output(args: &[&str]) -> Result<String, Error> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
+        .into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+async fn git_setup(
+    paths: &Paths,
+    wanted: Option<&str>,
+    email: Option<String>,
+    local: bool,
+    dry_run: bool,
+) -> Result<(), Error> {
+    use nutus::git;
+    // Listing through the agent refreshes the key cache from the phone.
+    if let Err(e) = nutus::ssh_agent::client_list(&nutus::ssh_agent::socket(paths)).await {
+        eprintln!("note: {e}; using the keys cached when the phone was last connected");
+    }
+    let cache = nutus::ssh_agent::KeyCache::load(Some(paths.config.join("ssh-keys.json")));
+    let key = git::choose(git::signing_keys(&cache.get()), wanted)?;
+    let scope = if local { "--local" } else { "--global" };
+    let email = match email {
+        Some(e) => e,
+        None => git_output(&["config", "user.email"])
+            .map_err(|_| "no user.email in your Git settings; pass --email")?,
+    };
+    let signers = paths.config.join("allowed_signers");
+    let dirs = directories::ProjectDirs::from("", "", "nutus").ok_or("no home directory")?;
+    let program = dirs.data_dir().join(git::SSH_KEYGEN_LINK);
+    let settings = git::settings(&key.line, &signers, &program);
+    let existing = std::fs::read_to_string(&signers).unwrap_or_default();
+    let updated = git::allowed_signers(&existing, &email, &key.line);
+
+    println!("Key: {} ({})", key.info.label, key.fingerprint);
+    if dry_run {
+        println!("Would link {} -> this nutus binary", program.display());
+        println!("Would write {}:\n{updated}", signers.display());
+        for (name, value) in &settings {
+            println!("Would run: git config {scope} {name} {value:?}");
+        }
+    } else {
+        let exe = std::env::current_exe()?.canonicalize()?;
+        if let Some(dir) = program.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        if program.symlink_metadata().is_ok() {
+            std::fs::remove_file(&program)?;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&exe, &program)?;
+        std::fs::create_dir_all(&paths.config)?;
+        std::fs::write(&signers, updated)?;
+        for (name, value) in &settings {
+            git_output(&["config", scope, name, value])?;
+        }
+        let public = paths.config.join("git-signing.pub");
+        std::fs::write(&public, format!("{}\n", key.line))?;
+        println!(
+            "Git now signs {} commits and tags with the phone.",
+            if local {
+                "this repository's"
+            } else {
+                "all your"
+            }
+        );
+        println!(
+            "On GitHub, add the key as a Signing key (Settings, SSH and GPG keys), or:\n  \
+             gh ssh-key add {} --type signing --title \"nutus {}\"",
+            public.display(),
+            key.info.label
+        );
     }
     Ok(())
 }
@@ -537,6 +690,7 @@ mod tests {
         assert_eq!(personality("/usr/bin/nutus"), Personality::Cli);
         assert_eq!(personality("/usr/local/bin/nutus-gpg"), Personality::Gpg);
         assert_eq!(personality("nutus-native-host"), Personality::NativeHost);
+        assert_eq!(personality("/x/nutus-ssh-keygen"), Personality::SshKeygen);
         assert_eq!(
             personality("nutus-native-host.exe"),
             Personality::NativeHost

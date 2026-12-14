@@ -21,7 +21,11 @@ import dev.nutus.core.proto.SignResponse
 import dev.nutus.core.proto.SshFacts
 import dev.nutus.core.proto.Storage
 import dev.nutus.core.proto.Via
+import dev.nutus.core.gitPolicy
+import dev.nutus.core.proto.GitFacts
 import dev.nutus.core.sshCheckAuth
+import dev.nutus.core.sshCheckSshsig
+import dev.nutus.core.sshsigNamespaceGit
 import dev.nutus.core.sshPolicy
 import dev.nutus.core.sshSignature
 
@@ -111,8 +115,22 @@ class SshView(
 class SshApproval(val trustAlways: Boolean, val authenticated: Any?)
 
 /** Asks the user; calls `done` once: an approval, or null (declined: false, timeout: null). */
-fun interface SshApprover {
+/** What the approval screen shows for a Git signature. */
+class GitView(
+    val laptop: String,
+    val key: SshKey,
+    /** Verified: the signature is valid only for this SSHSIG namespace. */
+    val namespace: String,
+    val hashAlg: String,
+    /** Reported by the laptop (the signing client). */
+    val reported: List<ContextField>,
+    val why: String,
+)
+
+/** Asks the user; `done` is called once: approval, or null with false (declined) or null (timeout). */
+interface SshApprover {
     fun ask(view: SshView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit)
+    fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit)
 }
 
 /** What happened to a request, for notifications and the audit log. */
@@ -126,6 +144,8 @@ data class SshEvent(
     /** `automatic`, `approved`, `denied`, `timeout`, `refused` or `error`. */
     val outcome: String,
     val reason: String? = null,
+    /** For Git signatures: the verified SSHSIG namespace. */
+    val namespace: String? = null,
 )
 
 /**
@@ -157,6 +177,9 @@ class SshResponder(
         return signed.size
     }
 
+    /** Last approval of a Git signature, per laptop and key (unix seconds). */
+    private val gitApproved = HashMap<String, Long>()
+
     fun request(laptop: PairedLaptop, req: SignRequest, via: Via, reply: (SignResponse) -> Unit) {
         fun refuse(key: String, why: String) {
             reply(SignResponse.Failure(Failure(FailureStatus.Denied, why)))
@@ -164,10 +187,16 @@ class SshResponder(
         }
         val key = keys().firstOrNull { it.id.contentEquals(req.keyId) }
             ?: return refuse(req.keyId.toHex(), "unknown key")
-        if (req.purpose != key.purpose || key.purpose != Purpose.SshAuth) {
-            return refuse(key.label, "this key is not for SSH logins")
+        // One purpose per key, checked here whatever the laptop claims.
+        if (req.purpose != key.purpose) return refuse(key.label, "wrong purpose for this key")
+        when {
+            key.purpose == Purpose.GitSsh && req.payload.kind == PayloadKind.Sshsig ->
+                return git(laptop, key, req, via, reply, ::refuse)
+            key.purpose == Purpose.SshAuth && req.payload.kind == PayloadKind.Ssh -> {}
+            key.purpose == Purpose.GitSsh -> return refuse(key.label, "this key only signs Git objects")
+            key.purpose == Purpose.SshAuth -> return refuse(key.label, "this key is not for Git signatures")
+            else -> return refuse(key.label, "this key is not an SSH key")
         }
-        if (req.payload.kind != PayloadKind.Ssh) return refuse(key.label, "not an SSH login")
         val check: SshAuthCheck = try {
             sshCheckAuth(req.payload.data, key.spki, req.flags, req.sessionBinds)
         } catch (e: NutusException) {
@@ -223,6 +252,60 @@ class SshResponder(
             }
         }
         when (val d = sshPolicy(facts)) {
+            is Decision.Allow -> sign(key, req, null, reply, retry = { ask("the key needs your fingerprint or PIN") }) { o, w -> event(o, w) }
+            is Decision.Ask -> ask(d.why)
+            is Decision.Refuse -> refuse(key.label, d.why)
+        }
+    }
+
+    /** A Git signature: SSHSIG data for an allowed namespace (`protocol/ssh.md`). */
+    private fun git(
+        laptop: PairedLaptop,
+        key: SshKey,
+        req: SignRequest,
+        via: Via,
+        reply: (SignResponse) -> Unit,
+        refuse: (String, String) -> Unit,
+    ) {
+        val check = try {
+            sshCheckSshsig(req.payload.data, key.spki, req.flags, listOf(sshsigNamespaceGit()))
+        } catch (e: NutusException) {
+            return refuse(key.label, e.message ?: "invalid request")
+        }
+        val slot = laptop.idHex + ":" + key.idHex
+        val sinceApproval = synchronized(this) { gitApproved[slot] }?.let { (now() - it).coerceAtLeast(0) }
+        val facts = GitFacts(
+            via = via,
+            protection = key.protection,
+            sinceUnlock = sinceUnlock()?.toULong(),
+            unlockWindow = unlockWindow().toULong(),
+            sinceApproval = sinceApproval?.toULong(),
+            signsLast10Min = signsLast10Min().toUInt(),
+            paused = paused(),
+        )
+        val event = { outcome: String, why: String? ->
+            record(SshEvent(now(), laptop.name, key.label, null, emptyList(), outcome, why, check.namespace))
+        }
+        val ask = { why: String ->
+            val view = GitView(laptop.name, key, check.namespace, check.hashAlg, req.reported, why)
+            approver.askGit(view, signer.prepare(key, req.flags)) { ok, approval ->
+                when {
+                    ok == true && approval != null -> {
+                        synchronized(this) { gitApproved[slot] = now() }
+                        sign(key, req, approval.authenticated, reply, retry = null) { o, w -> event(o, w ?: why) }
+                    }
+                    ok == false -> {
+                        reply(SignResponse.Failure(Failure(FailureStatus.Denied, "declined on the phone")))
+                        event("denied", why)
+                    }
+                    else -> {
+                        reply(SignResponse.Failure(Failure(FailureStatus.Timeout, null)))
+                        event("timeout", why)
+                    }
+                }
+            }
+        }
+        when (val d = gitPolicy(facts)) {
             is Decision.Allow -> sign(key, req, null, reply, retry = { ask("the key needs your fingerprint or PIN") }) { o, w -> event(o, w) }
             is Decision.Ask -> ask(d.why)
             is Decision.Refuse -> refuse(key.label, d.why)

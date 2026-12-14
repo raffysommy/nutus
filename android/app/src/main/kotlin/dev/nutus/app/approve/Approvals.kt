@@ -17,6 +17,7 @@ import dev.nutus.app.R
 import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.totp.Approver
 import dev.nutus.core.ssh.SshApproval
+import dev.nutus.core.ssh.GitView
 import dev.nutus.core.ssh.SshApprover
 import dev.nutus.core.ssh.SshView
 import dev.nutus.core.totp.TotpAccount
@@ -111,6 +112,24 @@ class Approvals(private val context: Context) : Approver, SshApprover {
         ) { ok, trust, authenticated -> done(ok, if (ok == true) SshApproval(trust, authenticated) else null) }
     }
 
+    override fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) {
+        val c = context
+        post(
+            title = c.getString(R.string.approve_git_title, view.key.label),
+            text = c.getString(R.string.approve_git_text, view.laptop, view.namespace),
+            laptop = view.laptop,
+            verified = listOf(
+                c.getString(R.string.field_namespace) to view.namespace,
+                c.getString(R.string.field_hash) to view.hashAlg,
+            ),
+            reported = view.reported.map { it.name to it.value },
+            why = view.why,
+            warning = null,
+            canTrust = false,
+            crypto = crypto as? Signature,
+        ) { ok, _, authenticated -> done(ok, if (ok == true) SshApproval(false, authenticated) else null) }
+    }
+
     private fun post(
         title: String,
         text: String,
@@ -188,10 +207,13 @@ object UnlockTracker {
             }
         }
         val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+        // Exported: SystemUI sends USER_PRESENT from its own uid, which a
+        // RECEIVER_NOT_EXPORTED receiver never hears (seen on a Pixel 9,
+        // Android 16). It is a protected broadcast: only system components
+        // can send it, so exporting the receiver lets no app fake an unlock.
         if (android.os.Build.VERSION.SDK_INT >= 33) {
-            context.registerReceiver(r, filter, Context.RECEIVER_NOT_EXPORTED)
+            context.registerReceiver(r, filter, Context.RECEIVER_EXPORTED)
         } else {
-            // A protected system broadcast: only the system can send it.
             context.registerReceiver(r, filter)
         }
         if (!context.getSystemService(KeyguardManager::class.java).isDeviceLocked) mark()

@@ -53,6 +53,12 @@ pub enum SshError {
     BadChain,
     #[error("malformed signature from the key store")]
     BadSignature,
+    #[error("not SSHSIG data")]
+    NotSshsig,
+    #[error("unsupported SSHSIG hash")]
+    BadHash,
+    #[error("SSHSIG namespace not allowed for this key")]
+    Namespace,
 }
 
 impl SshError {
@@ -72,6 +78,9 @@ impl SshError {
             Self::HostMismatch => "host-mismatch",
             Self::BadChain => "bad-chain",
             Self::BadSignature => "bad-signature",
+            Self::NotSshsig => "not-sshsig",
+            Self::BadHash => "bad-hash",
+            Self::Namespace => "namespace",
         }
     }
 }
@@ -526,6 +535,61 @@ pub fn parse_userauth(data: &[u8]) -> Result<UserAuth, SshError> {
 
 /// The user-authentication method that names the server's host key.
 pub const HOSTBOUND: &[u8] = b"publickey-hostbound-v00@openssh.com";
+
+/// The namespace Git signs with; the only one a `git-ssh` key allows by
+/// default.
+pub const NAMESPACE_GIT: &str = "git";
+
+/// What the phone may show about SSHSIG data it is asked to sign.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshsigCheck {
+    /// Verified: the signature is valid only for this namespace.
+    pub namespace: String,
+    /// `sha256` or `sha512`.
+    pub hash_alg: String,
+}
+
+/// The phone's checks of an `sshsig` sign request (`protocol/ssh.md`,
+/// "SSHSIG"), in order; `namespaces` are those the key allows.
+pub fn check_sshsig(
+    data: &[u8],
+    key: &[u8],
+    flags: u32,
+    namespaces: &[String],
+) -> Result<SshsigCheck, SshError> {
+    let not = |_| SshError::NotSshsig;
+    let rest = data.strip_prefix(SSHSIG_MAGIC).ok_or(SshError::NotSshsig)?;
+    let mut r = Reader::new(rest);
+    let namespace = r.text().map_err(not)?.to_owned();
+    let reserved = r.string().map_err(not)?;
+    let hash_alg = r.text().map_err(not)?.to_owned();
+    let hash = r.string().map_err(not)?;
+    r.finish().map_err(not)?;
+    if namespace.is_empty() || !reserved.is_empty() {
+        return Err(SshError::NotSshsig);
+    }
+    if !matches!(
+        (hash_alg.as_str(), hash.len()),
+        ("sha256", 32) | ("sha512", 64)
+    ) {
+        return Err(SshError::BadHash);
+    }
+    if !namespaces.contains(&namespace) {
+        return Err(SshError::Namespace);
+    }
+    let rsa_flags = FLAG_RSA_SHA2_256 | FLAG_RSA_SHA2_512;
+    let flags_ok = match parse_key(key)? {
+        KeyData::Rsa(_) => rsa_sig_name(flags).is_some(),
+        _ => flags & rsa_flags == 0,
+    };
+    if !flags_ok {
+        return Err(SshError::AlgMismatch);
+    }
+    Ok(SshsigCheck {
+        namespace,
+        hash_alg,
+    })
+}
 
 /// A host that the request passes through, verified by its signature.
 #[derive(Clone, Debug, PartialEq, Eq)]

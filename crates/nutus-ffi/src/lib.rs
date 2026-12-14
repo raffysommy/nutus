@@ -855,3 +855,47 @@ pub fn ssh_policy(facts: nutus_core::policy::SshFacts) -> nutus_core::policy::De
 pub fn signatures_per_10_min() -> u32 {
     nutus_core::policy::SIGNATURES_PER_10_MIN
 }
+
+/// What the phone may show about SSHSIG data.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SshsigCheck {
+    /// Verified: the signature is valid only for this namespace.
+    pub namespace: String,
+    pub hash_alg: String,
+}
+
+/// Checks an `sshsig` sign request for the key with SubjectPublicKeyInfo
+/// `spki` (`ssh.md`, "SSHSIG"); `namespaces` are those the key allows.
+#[uniffi::export]
+pub fn ssh_check_sshsig(
+    data: Vec<u8>,
+    spki: Vec<u8>,
+    flags: u32,
+    namespaces: Vec<String>,
+) -> Result<SshsigCheck, NutusError> {
+    use nutus_core::ssh;
+    let key = ssh::key_blob(&ssh::key_from_spki(&spki)?);
+    let c = ssh::check_sshsig(&data, &key, flags, &namespaces)?;
+    Ok(SshsigCheck {
+        namespace: c.namespace,
+        hash_alg: c.hash_alg,
+    })
+}
+
+/// The Git signature approval policy.
+#[uniffi::export]
+pub fn git_policy(facts: nutus_core::policy::GitFacts) -> nutus_core::policy::Decision {
+    nutus_core::policy::git(&facts)
+}
+
+/// Seconds one Git approval lasts for that laptop and key.
+#[uniffi::export]
+pub fn git_window_secs() -> u64 {
+    nutus_core::policy::GIT_WINDOW_SECS
+}
+
+/// The namespace `git-ssh` keys allow by default.
+#[uniffi::export]
+pub fn sshsig_namespace_git() -> String {
+    nutus_core::ssh::NAMESPACE_GIT.to_owned()
+}

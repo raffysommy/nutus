@@ -144,9 +144,137 @@ pub fn ssh(f: &SshFacts) -> Decision {
     }
 }
 
+/// How long one approval of a Git signature lets further ones through, for
+/// that laptop and key (DESIGN.md: "one approval opens a 10-minute window").
+pub const GIT_WINDOW_SECS: u64 = 600;
+
+/// Inputs to the Git signature decision (SSHSIG with an allowed namespace,
+/// later also OpenPGP).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct GitFacts {
+    pub via: Via,
+    pub protection: crate::msg::Protection,
+    pub since_unlock: Option<u64>,
+    pub unlock_window: u64,
+    /// Seconds since the user last approved a signature with this key for
+    /// this laptop, if ever.
+    pub since_approval: Option<u64>,
+    pub signs_last_10_min: u32,
+    pub paused: bool,
+}
+
+/// Git signatures (DESIGN.md, "Approval policy"):
+///
+/// - Paused or over the rate limit: ask.
+/// - Per-use keys always ask.
+/// - Within 10 minutes of an approval for this laptop and key: automatic
+///   over any transport.
+/// - Over BLE: automatic if the phone was unlocked within the window.
+/// - Otherwise ask; the approval opens the 10-minute window.
+#[must_use]
+pub fn git(f: &GitFacts) -> Decision {
+    use crate::msg::Protection;
+    let ask = |why: &str| Decision::Ask { why: why.into() };
+    if f.paused {
+        return ask("automatic approvals are paused");
+    }
+    if f.signs_last_10_min >= SIGNATURES_PER_10_MIN {
+        return ask("more than 200 signatures in 10 minutes");
+    }
+    if !matches!(f.protection, Protection::Window | Protection::AppPolicy) {
+        return ask("this key asks every time");
+    }
+    if f.since_approval.is_some_and(|s| s <= GIT_WINDOW_SECS) {
+        return Decision::Allow;
+    }
+    if f.via != Via::Ble {
+        return ask("phone away");
+    }
+    match f.since_unlock {
+        Some(s) if s <= f.unlock_window => Decision::Allow,
+        _ => ask("phone not unlocked recently"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_rules() {
+        use crate::msg::Protection;
+        let base = GitFacts {
+            via: Via::Ble,
+            protection: Protection::AppPolicy,
+            since_unlock: Some(60),
+            unlock_window: UNLOCK_WINDOW_SECS,
+            since_approval: None,
+            signs_last_10_min: 0,
+            paused: false,
+        };
+        assert_eq!(git(&base), Decision::Allow);
+        let locked = GitFacts {
+            since_unlock: Some(4000),
+            ..base.clone()
+        };
+        assert!(matches!(git(&locked), Decision::Ask { .. }));
+        assert!(matches!(
+            git(&GitFacts {
+                since_unlock: None,
+                ..base.clone()
+            }),
+            Decision::Ask { .. }
+        ));
+        // An approval opens 10 minutes, then closes.
+        assert_eq!(
+            git(&GitFacts {
+                since_approval: Some(600),
+                ..locked.clone()
+            }),
+            Decision::Allow
+        );
+        assert!(matches!(
+            git(&GitFacts {
+                since_approval: Some(601),
+                ..locked.clone()
+            }),
+            Decision::Ask { .. }
+        ));
+        // Away from the phone: only the window.
+        let away = GitFacts {
+            via: Via::Ntfy,
+            ..base.clone()
+        };
+        assert!(matches!(git(&away), Decision::Ask { .. }));
+        assert_eq!(
+            git(&GitFacts {
+                since_approval: Some(5),
+                ..away
+            }),
+            Decision::Allow
+        );
+        // Per-use, paused and the rate limit always ask.
+        for f in [
+            GitFacts {
+                protection: Protection::PerUse,
+                since_approval: Some(1),
+                ..base.clone()
+            },
+            GitFacts {
+                paused: true,
+                since_approval: Some(1),
+                ..base.clone()
+            },
+            GitFacts {
+                signs_last_10_min: 200,
+                since_approval: Some(1),
+                ..base.clone()
+            },
+        ] {
+            assert!(matches!(git(&f), Decision::Ask { .. }), "{f:?}");
+        }
+    }
 
     fn facts() -> TotpFacts {
         TotpFacts {
