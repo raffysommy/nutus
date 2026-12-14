@@ -4,7 +4,9 @@
 //! (`nutus-native-host`) and Git's `gpg.ssh.program` (`nutus-ssh-keygen`).
 //! The gpg shim arrives in a later phase.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+mod gpg_cmd;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -113,6 +115,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: GitCmd,
     },
+    /// OpenPGP signing for Git (nutus-gpg) with a phone key.
+    Gpg {
+        #[command(subcommand)]
+        cmd: GpgCmd,
+    },
     /// TOTP codes from the phone.
     Totp {
         #[command(subcommand)]
@@ -166,6 +173,55 @@ enum GitCmd {
 }
 
 #[derive(Debug, Subcommand)]
+enum GpgCmd {
+    /// OpenPGP keys set up on this laptop.
+    List,
+    /// Make an OpenPGP certificate for an OpenPGP key created in the app:
+    /// a user ID certified on the phone.
+    Init {
+        /// The phone key's label or id prefix, when it has several.
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        name: String,
+        /// Use an email address GitHub knows, for Verified.
+        #[arg(long)]
+        email: String,
+    },
+    /// Print the armoured certificate (for GitHub and gpg --import).
+    Export {
+        /// Fingerprint, key ID or email, when there are several keys.
+        key: Option<String>,
+    },
+    /// Move an existing GnuPG key to the phone, keeping its fingerprint.
+    /// Bluetooth only. Input: gpg --export-secret-keys --armor KEYID > key.asc
+    Import {
+        file: PathBuf,
+        /// The (sub)key fingerprint to import (default: the primary key).
+        #[arg(long)]
+        key: Option<String>,
+        /// `per-use` or `app-policy` (default).
+        #[arg(long, default_value = "app-policy")]
+        protection: String,
+        /// Label on the phone (default: the first user ID).
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Sign Git commits and tags with OpenPGP through nutus-gpg.
+    Setup {
+        /// Fingerprint, key ID or email, when there are several keys.
+        #[arg(long)]
+        key: Option<String>,
+        /// Configure the current repository only, not your global settings.
+        #[arg(long)]
+        local: bool,
+        /// Print what would change without changing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum TotpCmd {
     /// List the phone's TOTP accounts and the sites each is allowed on.
     List,
@@ -189,10 +245,7 @@ fn main() -> ExitCode {
             },
         },
         Personality::SshKeygen => return ssh_keygen(),
-        Personality::Gpg => {
-            eprintln!("{argv0}: not implemented in this release");
-            return ExitCode::from(2);
-        }
+        Personality::Gpg => return gpg_cmd::shim(),
     };
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -314,6 +367,24 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
                     dry_run,
                 },
         } => git_setup(&paths, key.as_deref(), email, local, dry_run).await,
+        Cmd::Gpg { cmd } => match cmd {
+            GpgCmd::List => gpg_cmd::list(&paths).await,
+            GpgCmd::Init { key, name, email } => {
+                gpg_cmd::init(&paths, key.as_deref(), &name, &email).await
+            }
+            GpgCmd::Export { key } => gpg_cmd::export(&paths, key.as_deref()).await,
+            GpgCmd::Import {
+                file,
+                key,
+                protection,
+                label,
+            } => gpg_cmd::import(&paths, &file, key.as_deref(), &protection, label).await,
+            GpgCmd::Setup {
+                key,
+                local,
+                dry_run,
+            } => gpg_cmd::setup(&paths, key.as_deref(), local, dry_run).await,
+        },
         Cmd::SetupBrowser { remove, chrome_ids } => setup_browser(remove, &chrome_ids),
         // Messages go to the browser on stdout: nothing else may be printed there.
         Cmd::NativeHost { .. } => Ok(nutus::native_host::run(&paths.socket()).await?),

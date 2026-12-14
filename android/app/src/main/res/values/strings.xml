@@ -89,10 +89,14 @@
     <string name="purpose_git">Git signing</string>
     <string name="purpose_login_long">SSH logins (servers, GitHub pushes)</string>
     <string name="purpose_git_long">Git signing (commits and tags)</string>
+    <string name="purpose_pgp">OpenPGP</string>
+    <string name="purpose_pgp_long">OpenPGP signing (Git with nutus-gpg)</string>
     <string name="git_app_policy">Automatic within an hour of unlocking, nearby; otherwise one approval covers 10 minutes (recommended)</string>
     <string name="git_per_use">Fingerprint or PIN for every signature</string>
     <string name="approve_git_title">Sign Git with %1$s?</string>
     <string name="approve_git_text">%1$s: namespace %2$s</string>
+    <string name="approve_pgp_title">Sign with OpenPGP key %1$s?</string>
+    <string name="approve_pgp_text">%1$s asks for an OpenPGP signature. The phone sees only a digest: what is signed is reported by the laptop.</string>
     <string name="field_namespace">Namespace</string>
     <string name="approve_import_title">Import key "%1$s"?</string>
     <string name="approve_import_text">%1$s sends an existing key, %2$s</string>

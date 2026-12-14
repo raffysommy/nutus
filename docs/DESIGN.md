@@ -273,14 +273,16 @@ The namespace is what makes automatic approval safe: a signature over an SSHSIG 
 
 - **Signing:** git calls `nutus-gpg --status-fd=2 -bsau <keyid>` with the data on stdin. `nutus-gpg` builds a v4 signature packet: type 0x00 (binary document), hash SHA-256, hashed subpackets for creation time (2) and issuer fingerprint (33), unhashed issuer key ID (16). It computes the digest locally, sends it as a `SignRequest` of purpose `openpgp`, and writes the ASCII-armoured detached signature to stdout plus `[GNUPG:] SIG_CREATED` on the status fd.
 - **Everything else** (`--verify` and other arguments): exec the system `gpg` with the same arguments, so `git log --show-signature` and `git verify-commit` keep working.
-- **Library:** `sequoia-openpgp`, with a `crypto::Signer` that forwards to the phone.
+- **Encoding:** `nutus-core::openpgp`, a few hundred lines on the RustCrypto crates already in use, instead of `sequoia-openpgp` (its pure-Rust backend needs its experimental and variable-time crypto flags; its default backend is the Nettle C library). Packets, digests and armour are deterministic and pinned by `protocol/vectors/openpgp.json`, which `scripts/verify-vectors.py` checks with GnuPG itself. Before writing the packet, `nutus-gpg` checks the phone's signature against the key.
+- **Hashes:** SHA-256, or SHA-384 / SHA-512 for P-384 / P-521 keys (GnuPG refuses an ECDSA hash shorter than the curve). The phone refuses a digest of another hash or length.
+- **Approval:** as Git SSH signatures (same policy); the phone shows that it sees only a digest, and the commit subject and directory as reported by the laptop.
 - **Phone side:** ECDSA signs the digest with `NONEwithECDSA`; RSA signs with `NONEwithRSA` and a manually prefixed DigestInfo; EdDSA signs the digest bytes as the message, as OpenPGP EdDSA specifies.
 
 ### OpenPGP certificate
 
-- `nutus gpg init --name … --email …` creates a public key packet for an `openpgp` key with a **creation time stored once and never changed**, because it is part of the fingerprint, then a user ID packet and a positive certification (type 0x13) signed on the phone. Key flags: sign only.
+- `nutus gpg init --name … --email …` creates a public key packet for an `openpgp` key with a **creation time stored once and never changed**, because it is part of the fingerprint, then a user ID packet and a positive certification (type 0x13) signed on the phone. Key flags: certify (its own user ID) and sign. The creation time is the phone key's `created`. `nutus gpg init` stores the certificate and the fingerprint → phone key mapping in `~/.config/nutus/openpgp/`; `nutus gpg setup` points Git at `nutus-gpg` and imports the certificate into the GnuPG keyring so Git can verify.
 - `nutus gpg export` prints the armoured certificate to add to GitHub and to `gpg --import` locally.
-- **Importing an existing GPG key:** `nutus gpg import` reads `gpg --export-secret-keys --armor` output (passphrase-protected S2K), keeps the original creation time so the fingerprint and GitHub's Verified history stay the same, and imports the secret through the SSH import flow with purpose `openpgp`. Supported: ECDSA P-256, EdDSA (Ed25519), RSA.
+- **Importing an existing GPG key:** `nutus gpg import` reads `gpg --export-secret-keys --armor` output (passphrase-protected S2K), keeps the original creation time so the fingerprint and GitHub's Verified history stay the same, and imports the secret through the SSH import flow with purpose `openpgp`. Supported: ECDSA P-256/384/521, EdDSA (Ed25519), RSA 2048–4096; secret key protection none, or S2K (simple, salted, iterated) with AES and a SHA-1 or two-byte checksum, as GnuPG 2.4 exports. After the import `nutus` rebuilds the fingerprint from what the phone holds and refuses a mismatch; the exported public certificate (all user IDs, subkeys and signatures) is kept for `nutus gpg export`.
 
 ### Bursts
 

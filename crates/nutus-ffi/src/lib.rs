@@ -40,6 +40,14 @@ pub enum NutusError {
     Ntfy(String),
     #[error("{0}")]
     Import(String),
+    #[error("{0}")]
+    OpenPgp(String),
+}
+
+impl From<nutus_core::openpgp::OpenPgpError> for NutusError {
+    fn from(e: nutus_core::openpgp::OpenPgpError) -> Self {
+        Self::OpenPgp(e.to_string())
+    }
 }
 
 impl From<nutus_core::keyimport::ImportError> for NutusError {
@@ -922,6 +930,18 @@ pub fn sshsig_namespace_git() -> String {
 pub fn import_inspect(pkcs8: Vec<u8>) -> Result<nutus_core::keyimport::ImportedKey, NutusError> {
     let pkcs8 = zeroize::Zeroizing::new(pkcs8);
     Ok(nutus_core::keyimport::inspect_pkcs8(&pkcs8)?)
+}
+
+/// What the phone signs for an `openpgp` request: the digest, or for RSA
+/// the DigestInfo-prefixed digest (`NONEwithRSA`). Refuses a hash or a
+/// length that does not fit the key.
+#[uniffi::export]
+pub fn openpgp_sign_input(
+    alg: msg::Alg,
+    hash: String,
+    digest: Vec<u8>,
+) -> Result<Vec<u8>, NutusError> {
+    Ok(nutus_core::openpgp::sign_input(alg, &hash, &digest)?)
 }
 
 /// The PKCS#8 to hand the Keystore (Ed25519 as RFC 8410 v1).

@@ -101,6 +101,22 @@ impl FakePhone {
                     Err(e) => return denied(e.code().into()),
                 }
             }
+            (Purpose::OpenPgp, PayloadKind::OpenPgp) => {
+                // A bare digest: the raw signature, as the Keystore makes it.
+                let input = match nutus_core::openpgp::sign_input(
+                    k.alg.clone(),
+                    r.payload.hash_alg.as_deref().unwrap_or_default(),
+                    &r.payload.data,
+                ) {
+                    Ok(i) => i,
+                    Err(e) => return denied(e.code().into()),
+                };
+                let sig: p256::ecdsa::Signature =
+                    signature::hazmat::PrehashSigner::sign_prehash(signer, &input).unwrap();
+                return SignResponse::Signature {
+                    signature: sig.to_der().as_bytes().to_vec(),
+                };
+            }
             _ => return denied("wrong purpose".into()),
         }
         let sig: p256::ecdsa::Signature = signature::Signer::sign(signer, &r.payload.data);

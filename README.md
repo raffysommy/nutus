@@ -11,7 +11,8 @@ Status: Phase 0 (scaffolding). Nothing here is usable yet. See
 [docs/DESIGN.md](docs/DESIGN.md) for the design and the phase plan, and
 [protocol/](protocol/) for the wire format.
 Setup guides: [TOTP autofill](docs/totp-autofill.md), [moving SSH keys to
-the phone](docs/ssh-import.md), [away from
+the phone](docs/ssh-import.md), [OpenPGP
+signing for Git](docs/openpgp.md), [away from
 Bluetooth (ntfy, self-hosting)](docs/ntfy.md).
 
 Licence: GPL-3.0-or-later.

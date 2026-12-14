@@ -18,7 +18,8 @@ futures.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 keyring.workspace = true
-nutus-core.workspace = true
+# openpgp-secret: `nutus gpg import`.
+nutus-core = { workspace = true, features = ["openpgp-secret"] }
 qrcode.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
