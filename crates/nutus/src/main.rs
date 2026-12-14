@@ -343,6 +343,9 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
     })
     .await??;
     let name = name.unwrap_or_else(host_name);
+    let adapter = ble::adapter().await?;
+    #[cfg(target_os = "linux")]
+    warn_if_bredr(&adapter).await;
     let offer = Offer::new(&identity, &name, ntfy)?;
     let text = offer.qr.to_text()?;
     tracing::debug!(qr = text, "pairing code");
@@ -357,7 +360,6 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
     println!("Scan this code in the nutus app (Pair a laptop). This laptop: {name}");
     println!("Waiting for the phone (2 minutes)...");
 
-    let adapter = ble::adapter().await?;
     #[cfg(target_os = "linux")]
     let agent = nutus::transport::agent::register(std::sync::Arc::new(|passkey| {
         use std::io::Write;
@@ -411,13 +413,46 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
     let phone = paired.pairing.phone_name.clone();
     blocking(move || store.add_pairing(paired.pairing, &paired.secrets)).await??;
     println!("Paired with {phone}. Start `nutus daemon` (or restart it) to connect.");
-    #[cfg(target_os = "linux")]
-    println!(
-        "Tip: if the adapter had classic Bluetooth (BR/EDR) on while pairing, BlueZ may later \
-         try classic connections to the phone; pairing over LE only avoids it \
-         (docs/linux-bluetooth.md)."
-    );
     Ok(())
+}
+
+/// Warns when classic Bluetooth is on: a first Bluetooth pairing then also
+/// creates a classic key, and BlueZ may connect to the phone over classic,
+/// where nutus does not run (docs/linux-bluetooth.md). Re-pairing nutus with
+/// a phone already bonded over LE only is fine, hence a warning.
+#[cfg(target_os = "linux")]
+async fn warn_if_bredr(adapter: &btleplug::platform::Adapter) {
+    use btleplug::api::Central;
+    use nutus::transport::{discovery, mgmt};
+    let info = adapter.adapter_info().await.unwrap_or_default();
+    let Some(index) = discovery::adapter_name(&info).and_then(mgmt::index) else {
+        return;
+    };
+    match blocking(move || mgmt::read_settings(index, std::time::Duration::from_secs(2))).await {
+        Ok(Ok(s)) if s.bredr => println!(
+            "Warning: classic Bluetooth (BR/EDR) is on. If the phone is not bonded with this \
+             laptop yet, pair over LE only: turn it off first, and on again afterwards:\n  \
+             sudo btmgmt power off && sudo btmgmt bredr off && sudo btmgmt power on\n\
+             (docs/linux-bluetooth.md)\n"
+        ),
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::debug!("cannot read the adapter's settings: {e}"),
+        Err(e) => tracing::debug!("{e}"),
+    }
+}
+
+/// SIGTERM (systemd, `kill`): shut down like Ctrl-C, removing the sockets.
+#[cfg(unix)]
+async fn terminated() -> std::io::Result<()> {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?
+        .recv()
+        .await;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn terminated() -> std::io::Result<()> {
+    std::future::pending().await
 }
 
 async fn run_daemon(paths: Paths) -> Result<(), Error> {
@@ -485,6 +520,7 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
             &backoff,
         ) => {}
         r = tokio::signal::ctrl_c() => r?,
+        r = terminated() => r?,
     }
     let paths = store.lock().map_err(|_| "lock")?.paths().clone();
     let _ = std::fs::remove_file(paths.socket());

@@ -207,7 +207,7 @@ fun EnrolDialog(draft: TotpDraft, onDone: () -> Unit) {
     )
 }
 
-private fun storageName(s: Storage) = when (s) {
+internal fun storageName(s: Storage) = when (s) {
     Storage.StrongBox -> "StrongBox"
     Storage.Tee -> "Keystore (TEE)"
     else -> "software Keystore"

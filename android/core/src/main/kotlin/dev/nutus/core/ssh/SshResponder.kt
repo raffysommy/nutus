@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.nutus.core.ssh
+
+import dev.nutus.core.NutusException
+import dev.nutus.core.SshAuthCheck
+import dev.nutus.core.SshHost
+import dev.nutus.core.link.PairedLaptop
+import dev.nutus.core.link.toHex
+import dev.nutus.core.proto.Alg
+import dev.nutus.core.proto.ContextField
+import dev.nutus.core.proto.Decision
+import dev.nutus.core.proto.Failure
+import dev.nutus.core.proto.FailureStatus
+import dev.nutus.core.proto.KeyInfo
+import dev.nutus.core.proto.KeyOrigin
+import dev.nutus.core.proto.PayloadKind
+import dev.nutus.core.proto.Protection
+import dev.nutus.core.proto.Purpose
+import dev.nutus.core.proto.SignRequest
+import dev.nutus.core.proto.SignResponse
+import dev.nutus.core.proto.SshFacts
+import dev.nutus.core.proto.Storage
+import dev.nutus.core.proto.Via
+import dev.nutus.core.sshCheckAuth
+import dev.nutus.core.sshPolicy
+import dev.nutus.core.sshSignature
+
+/** A host key approved for a key, by its `SHA256:` fingerprint. */
+data class KnownHost(
+    val fingerprint: String,
+    /** Host key, SSH wire format. */
+    val key: ByteArray,
+    /** Unix time of the first approval. */
+    val since: Long,
+    /** Trust always: sign for this host without asking (app-policy keys only). */
+    val trusted: Boolean,
+) {
+    override fun equals(other: Any?) = other is KnownHost && other.fingerprint == fingerprint && other.trusted == trusted
+    override fun hashCode() = fingerprint.hashCode()
+}
+
+/** A signing key in the Keystore; the private key never leaves it. */
+class SshKey(
+    val id: ByteArray,
+    val label: String,
+    val alg: Alg,
+    val purpose: Purpose,
+    val protection: Protection,
+    val storage: Storage,
+    val origin: KeyOrigin,
+    val created: Long,
+    /** SubjectPublicKeyInfo DER. */
+    val spki: ByteArray,
+    val knownHosts: List<KnownHost>,
+) {
+    val idHex: String get() = id.toHex()
+
+    fun keyInfo(): KeyInfo = KeyInfo(
+        keyId = id,
+        alg = alg,
+        purpose = purpose,
+        protection = protection,
+        storage = storage,
+        origin = origin,
+        label = label,
+        created = created.toULong(),
+        publicKey = spki,
+        totpOrigins = emptyList(),
+        retiring = false,
+    )
+}
+
+/** What the Keystore did with a signing attempt. */
+sealed class SignOutcome {
+    /** DER ECDSA, raw Ed25519 or raw PKCS#1 v1.5. */
+    class Signed(val raw: ByteArray) : SignOutcome()
+    /** The key needs a fresh user authentication (window keys past the hour). */
+    data object NeedsAuth : SignOutcome()
+    class Failed(val why: String) : SignOutcome()
+}
+
+/** Signs with Keystore keys (the app) or software keys (tests). */
+interface SshSigner {
+    /**
+     * For keys that need authentication on every use: an operation to
+     * authenticate (`BiometricPrompt.CryptoObject`), passed back to [sign].
+     */
+    fun prepare(key: SshKey, flags: UInt): Any?
+    fun sign(key: SshKey, data: ByteArray, flags: UInt, authenticated: Any?): SignOutcome
+}
+
+/** Everything the approval screen shows for one SSH request. */
+class SshView(
+    val laptop: String,
+    val key: SshKey,
+    /** Verified by its `session-bind` host signature; null when unknown. */
+    val destination: SshHost?,
+    /** Verified hosts the agent was forwarded through, laptop side first. */
+    val hops: List<SshHost>,
+    /** The destination's key is new for this key. */
+    val newHost: Boolean,
+    /** Reported by the laptop: user name and context fields. */
+    val user: String,
+    val reported: List<ContextField>,
+    val why: String,
+    /** Trust always may be offered (app-policy key, verified, not forwarded). */
+    val canTrust: Boolean,
+)
+
+/** The user's answer. */
+class SshApproval(val trustAlways: Boolean, val authenticated: Any?)
+
+/** Asks the user; calls `done` once: an approval, or null (declined: false, timeout: null). */
+fun interface SshApprover {
+    fun ask(view: SshView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit)
+}
+
+/** What happened to a request, for notifications and the audit log. */
+data class SshEvent(
+    val time: Long,
+    val laptop: String,
+    val key: String,
+    /** `SHA256:` of the verified destination, or null when unknown. */
+    val host: String?,
+    val hops: List<String>,
+    /** `automatic`, `approved`, `denied`, `timeout`, `refused` or `error`. */
+    val outcome: String,
+    val reason: String? = null,
+)
+
+/**
+ * The phone's SSH rules (`protocol/ssh.md`, DESIGN.md "Approval policy"):
+ * known key of purpose `ssh-auth`, the core's checks of the request and its
+ * bindings, the core's policy; approvals add the destination to the key's
+ * known hosts.
+ */
+class SshResponder(
+    private val keys: () -> List<SshKey>,
+    private val signer: SshSigner,
+    private val now: () -> Long,
+    private val sinceUnlock: () -> Long?,
+    private val unlockWindow: () -> Long,
+    private val paused: () -> Boolean,
+    private val approver: SshApprover,
+    private val remember: (SshKey, SshHost, Boolean) -> Unit,
+    private val record: (SshEvent) -> Unit,
+) {
+    private val signed = ArrayDeque<Long>()
+
+    fun keys(purpose: Purpose?): List<KeyInfo> =
+        keys().filter { purpose == null || it.purpose == purpose }.map { it.keyInfo() }
+
+    @Synchronized
+    fun signsLast10Min(): Int {
+        val t = now()
+        while (signed.isNotEmpty() && signed.first() <= t - 600) signed.removeFirst()
+        return signed.size
+    }
+
+    fun request(laptop: PairedLaptop, req: SignRequest, via: Via, reply: (SignResponse) -> Unit) {
+        fun refuse(key: String, why: String) {
+            reply(SignResponse.Failure(Failure(FailureStatus.Denied, why)))
+            record(SshEvent(now(), laptop.name, key, null, emptyList(), "refused", why))
+        }
+        val key = keys().firstOrNull { it.id.contentEquals(req.keyId) }
+            ?: return refuse(req.keyId.toHex(), "unknown key")
+        if (req.purpose != key.purpose || key.purpose != Purpose.SshAuth) {
+            return refuse(key.label, "this key is not for SSH logins")
+        }
+        if (req.payload.kind != PayloadKind.Ssh) return refuse(key.label, "not an SSH login")
+        val check: SshAuthCheck = try {
+            sshCheckAuth(req.payload.data, key.spki, req.flags, req.sessionBinds)
+        } catch (e: NutusException) {
+            return refuse(key.label, e.message ?: "invalid request")
+        }
+        val dest = check.destination
+        val known = dest?.let { d -> key.knownHosts.any { it.fingerprint == d.fingerprint } }
+        val trusted = dest != null && key.knownHosts.any { it.fingerprint == dest.fingerprint && it.trusted }
+        val facts = SshFacts(
+            via = via,
+            protection = key.protection,
+            knownHost = known,
+            forwarded = check.hops.isNotEmpty(),
+            trusted = trusted,
+            sinceUnlock = sinceUnlock()?.toULong(),
+            unlockWindow = unlockWindow().toULong(),
+            signsLast10Min = signsLast10Min().toUInt(),
+            paused = paused(),
+        )
+        val view = { why: String ->
+            SshView(
+                laptop = laptop.name,
+                key = key,
+                destination = dest,
+                hops = check.hops,
+                newHost = known == false,
+                user = check.user,
+                reported = req.reported,
+                why = why,
+                canTrust = key.protection == Protection.AppPolicy && dest != null && check.hops.isEmpty(),
+            )
+        }
+        val event = { outcome: String, why: String? ->
+            record(SshEvent(now(), laptop.name, key.label, dest?.fingerprint, check.hops.map { it.fingerprint }, outcome, why))
+        }
+        val ask = { why: String ->
+            val crypto = signer.prepare(key, req.flags)
+            approver.ask(view(why), crypto) { ok, approval ->
+                when {
+                    ok == true && approval != null -> {
+                        if (dest != null) remember(key, dest, approval.trustAlways)
+                        sign(key, req, approval.authenticated, reply, retry = null) { o, w -> event(o, w ?: why) }
+                    }
+                    ok == false -> {
+                        reply(SignResponse.Failure(Failure(FailureStatus.Denied, "declined on the phone")))
+                        event("denied", why)
+                    }
+                    else -> {
+                        reply(SignResponse.Failure(Failure(FailureStatus.Timeout, null)))
+                        event("timeout", why)
+                    }
+                }
+            }
+        }
+        when (val d = sshPolicy(facts)) {
+            is Decision.Allow -> sign(key, req, null, reply, retry = { ask("the key needs your fingerprint or PIN") }) { o, w -> event(o, w) }
+            is Decision.Ask -> ask(d.why)
+            is Decision.Refuse -> refuse(key.label, d.why)
+        }
+    }
+
+    /** Signs; `retry` asks the user when the Keystore wants authentication. */
+    private fun sign(
+        key: SshKey,
+        req: SignRequest,
+        authenticated: Any?,
+        reply: (SignResponse) -> Unit,
+        retry: (() -> Unit)?,
+        event: (String, String?) -> Unit,
+    ) {
+        val outcome = if (authenticated != null) "approved" else if (retry == null) "approved" else "automatic"
+        when (val r = signer.sign(key, req.payload.data, req.flags, authenticated)) {
+            is SignOutcome.Signed -> {
+                val sig = try {
+                    sshSignature(key.alg, r.raw, req.flags)
+                } catch (e: NutusException) {
+                    reply(SignResponse.Failure(Failure(FailureStatus.Error, e.message)))
+                    event("error", e.message)
+                    return
+                } finally {
+                    r.raw.fill(0)
+                }
+                synchronized(this) { signed.addLast(now()) }
+                reply(SignResponse.Signature(sig))
+                event(outcome, null)
+            }
+            is SignOutcome.NeedsAuth -> if (retry != null) retry() else {
+                reply(SignResponse.Failure(Failure(FailureStatus.Error, "the key was not authenticated")))
+                event("error", "not authenticated")
+            }
+            is SignOutcome.Failed -> {
+                reply(SignResponse.Failure(Failure(FailureStatus.Error, "keystore: ${r.why}")))
+                event("error", r.why)
+            }
+        }
+    }
+}

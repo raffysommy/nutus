@@ -34,7 +34,10 @@ In this order; the first failure is the error code.
 2. `data` must be exactly a publickey user-authentication request (RFC
    4252, 7): `string session-id, byte 50, string user, string service,
    string "publickey", bool TRUE, string alg, string key` with a non-empty
-   session id → else `not-userauth`.
+   session id, or the same with method
+   `"publickey-hostbound-v00@openssh.com"` followed by a non-empty `string
+   host-key` (OpenSSH 8.9+, `PROTOCOL` 2.5: the server refuses the
+   signature unless that is its own host key) → else `not-userauth`.
 3. `key` must be the request's key → `key-mismatch`.
 4. `alg` must be the key's signature algorithm: its type for ECDSA and
    Ed25519; for RSA `rsa-sha2-512` with flag 4, else `rsa-sha2-256` with
@@ -47,7 +50,9 @@ In this order; the first failure is the error code.
 7. If the last binding is not forwarded, its session identifier must equal
    the request's → `session-mismatch`. That host is the **verified
    destination**; the earlier ones are the **hops** the agent was forwarded
-   through, in order from the laptop.
+   through, in order from the laptop. A host key named in the request
+   (hostbound method) must be the verified destination's →
+   `host-mismatch`.
 8. If the last binding is forwarded, the request is for a host beyond it:
    the destination is **unknown**, the hops are all the bindings. With no
    bindings the destination is unknown and there are no hops.

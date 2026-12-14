@@ -162,8 +162,18 @@ impl BleLink {
     /// shows the numeric comparison).
     pub async fn open(adapter: &Adapter, peripheral: Peripheral) -> Result<Self, TransportError> {
         let id = peripheral.id();
-        tracing::debug!(?id, "connecting");
-        if let Err(e) = peripheral.connect_with_timeout(CONNECT_TIMEOUT).await {
+        // Reuse a link that is already up (BlueZ keeps it after a daemon
+        // restart). BlueZ's Device1.Connect on a connected LE link of a
+        // device it believes dual-mode connects BR/EDR instead (5.72
+        // `dev_connect`); with an LE-only bond that fails authentication and
+        // BlueZ then drops the bond (docs/linux-bluetooth.md). If the link is
+        // unusable, setup fails, we disconnect and the next attempt connects.
+        if peripheral.is_connected().await.unwrap_or(false) {
+            tracing::debug!(?id, "already connected");
+        } else if let Err(e) = {
+            tracing::debug!(?id, "connecting");
+            peripheral.connect_with_timeout(CONNECT_TIMEOUT).await
+        } {
             // Cancel the attempt: BlueZ otherwise keeps it pending and refuses
             // the next one with "In Progress".
             let _ = peripheral.disconnect().await;

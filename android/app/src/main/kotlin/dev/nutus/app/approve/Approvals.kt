@@ -16,7 +16,11 @@ import android.os.SystemClock
 import dev.nutus.app.R
 import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.totp.Approver
+import dev.nutus.core.ssh.SshApproval
+import dev.nutus.core.ssh.SshApprover
+import dev.nutus.core.ssh.SshView
 import dev.nutus.core.totp.TotpAccount
+import java.security.Signature
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -24,19 +28,28 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** One request waiting for the user. */
 class PendingApproval(
     val id: String,
+    val title: String,
+    /** Verified by the Noise session's pinned key. */
     val laptop: String,
-    val account: String,
-    /** As reported by the laptop (the browser's origin, relayed). */
-    val origin: String,
+    /** Checked by the phone (label, value). */
+    val verified: List<Pair<String, String>>,
+    /** As reported by the laptop, not checked (label, value). */
+    val reported: List<Pair<String, String>>,
     val why: String,
-    private val done: (Boolean?) -> Unit,
+    /** Shown prominently, e.g. a host never seen with this key. */
+    val warning: String?,
+    /** Offer "trust this host always". */
+    val canTrust: Boolean,
+    /** For keys that need authentication on every use: the operation to authenticate. */
+    val crypto: Signature?,
+    private val done: (ok: Boolean?, trust: Boolean, authenticated: Any?) -> Unit,
 ) {
     private val answered = AtomicBoolean(false)
 
     /** Answers once; later answers are ignored. */
-    fun answer(ok: Boolean?): Boolean {
+    fun answer(ok: Boolean?, trust: Boolean = false, authenticated: Any? = null): Boolean {
         if (!answered.compareAndSet(false, true)) return false
-        done(ok)
+        done(ok, trust, authenticated)
         return true
     }
 }
@@ -45,7 +58,7 @@ class PendingApproval(
  * Asks the user through a high-priority notification whose full-screen
  * intent opens [ApprovalActivity]; unanswered requests time out.
  */
-class Approvals(private val context: Context) : Approver {
+class Approvals(private val context: Context) : Approver, SshApprover {
     private val nm = context.getSystemService(NotificationManager::class.java)
     private val main = Handler(Looper.getMainLooper())
 
@@ -56,12 +69,66 @@ class Approvals(private val context: Context) : Approver {
     }
 
     override fun ask(laptop: PairedLaptop, account: TotpAccount, origin: String, why: String, done: (Boolean?) -> Unit) {
+        val c = context
+        post(
+            title = c.getString(R.string.approve_totp_title, account.label),
+            text = c.getString(R.string.approve_totp_text, laptop.name, origin),
+            laptop = laptop.name,
+            verified = emptyList(),
+            reported = listOf(c.getString(R.string.field_site) to origin),
+            why = why,
+            warning = null,
+            canTrust = false,
+            crypto = null,
+        ) { ok, _, _ -> done(ok) }
+    }
+
+    override fun ask(view: SshView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) {
+        val c = context
+        val dest = view.destination
+        val verified = buildList {
+            add(c.getString(R.string.field_host_key) to (dest?.fingerprint ?: c.getString(R.string.host_unknown)))
+            view.hops.forEachIndexed { i, h -> add(c.getString(R.string.field_hop, i + 1) to h.fingerprint) }
+            add(c.getString(R.string.field_user) to view.user)
+        }
+        val reported = view.reported.map { it.name to it.value }
+        val warning = when {
+            dest == null -> c.getString(R.string.warn_unbound)
+            view.hops.isNotEmpty() -> c.resources.getQuantityString(R.plurals.warn_forwarded, view.hops.size, view.hops.size)
+            view.newHost -> c.getString(R.string.warn_new_host)
+            else -> null
+        }
+        post(
+            title = c.getString(R.string.approve_ssh_title, view.key.label),
+            text = c.getString(R.string.approve_ssh_text, view.laptop, view.user, dest?.fingerprint ?: c.getString(R.string.host_unknown)),
+            laptop = view.laptop,
+            verified = verified,
+            reported = reported,
+            why = view.why,
+            warning = warning,
+            canTrust = view.canTrust,
+            crypto = crypto as? Signature,
+        ) { ok, trust, authenticated -> done(ok, if (ok == true) SshApproval(trust, authenticated) else null) }
+    }
+
+    private fun post(
+        title: String,
+        text: String,
+        laptop: String,
+        verified: List<Pair<String, String>>,
+        reported: List<Pair<String, String>>,
+        why: String,
+        warning: String?,
+        canTrust: Boolean,
+        crypto: Signature?,
+        done: (Boolean?, Boolean, Any?) -> Unit,
+    ) {
         val id = ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val notificationId = id.hashCode()
-        val p = PendingApproval(id, laptop.name, account.label, origin, why) { ok ->
+        val p = PendingApproval(id, title, laptop, verified, reported, why, warning, canTrust, crypto) { ok, trust, auth ->
             pending.remove(id)
             nm.cancel(notificationId)
-            done(ok)
+            done(ok, trust, auth)
         }
         pending[id] = p
         val open = PendingIntent.getActivity(
@@ -73,8 +140,8 @@ class Approvals(private val context: Context) : Approver {
         )
         val n = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-            .setContentTitle(context.getString(R.string.approve_totp_title, account.label))
-            .setContentText(context.getString(R.string.approve_totp_text, laptop.name, origin))
+            .setContentTitle(title)
+            .setContentText(text)
             .setCategory(Notification.CATEGORY_CALL)
             .setContentIntent(open)
             .setFullScreenIntent(open, true)

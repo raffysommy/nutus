@@ -26,6 +26,7 @@ import dev.nutus.app.audit.AuditLog
 import dev.nutus.app.ble.Advertiser
 import dev.nutus.app.ble.GattServer
 import dev.nutus.app.keys.PhoneKeys
+import dev.nutus.app.keys.SshKeys
 import dev.nutus.app.keys.TotpStore
 import dev.nutus.app.keys.Vault
 import dev.nutus.core.bleAdvTag
@@ -40,8 +41,11 @@ import dev.nutus.core.proto.FailureStatus
 import dev.nutus.core.proto.ImportResult
 import dev.nutus.core.proto.Message
 import dev.nutus.core.proto.PairingQr
-import dev.nutus.core.proto.SignResponse
+import dev.nutus.core.proto.Keys
+import dev.nutus.core.proto.Protection
+import dev.nutus.core.proto.Purpose
 import dev.nutus.core.proto.Via
+import dev.nutus.core.ssh.SshResponder
 import dev.nutus.core.totp.TotpResponder
 import java.io.File
 import org.json.JSONArray
@@ -61,6 +65,8 @@ class NutusService : Service() {
     private lateinit var gatt: GattServer
     private lateinit var adv: Advertiser
     private lateinit var totp: TotpStore
+    private lateinit var signKeys: SshKeys
+    private lateinit var ssh: SshResponder
     private lateinit var responder: TotpResponder
     private lateinit var audit: AuditLog
     private lateinit var settings: NutusSettings
@@ -87,6 +93,7 @@ class NutusService : Service() {
             val vault = Vault(this)
             keys = PhoneKeys(vault)
             totp = TotpStore(vault)
+            signKeys = SshKeys(vault)
         } catch (e: Exception) {
             Log.e(TAG, "cannot load keys", e)
             Nutus.update { it.copy(error = "Cannot load this phone's keys: ${e.message}") }
@@ -97,6 +104,21 @@ class NutusService : Service() {
         settings = NutusSettings(this)
         audit = AuditLog(this)
         unlockReceiver = UnlockTracker.register(this)
+        val approvals = Approvals(this)
+        ssh = SshResponder(
+            keys = { signKeys.all },
+            signer = signKeys,
+            now = ::networkTime,
+            sinceUnlock = { UnlockTracker.sinceUnlock(this) },
+            unlockWindow = { settings.unlockWindowSecs },
+            paused = { settings.paused },
+            approver = approvals,
+            remember = { key, host, trust ->
+                signKeys.remember(key, host, trust)
+                Nutus.update { it.copy(sshKeys = signKeys.all) }
+            },
+            record = audit::ssh,
+        )
         responder = TotpResponder(
             accounts = { totp.all },
             hmac = totp::hmac,
@@ -104,14 +126,17 @@ class NutusService : Service() {
             sinceUnlock = { UnlockTracker.sinceUnlock(this) },
             unlockWindow = { settings.unlockWindowSecs },
             paused = { settings.paused },
-            approver = Approvals(this),
+            approver = approvals,
             record = { e ->
                 audit.totp(e)
                 saveUsage()
             },
         )
         loadUsage()
-        gatt = GattServer(this, worker, { pairing != null }, ::handlerFor)
+        gatt = GattServer(this, worker, { pairing != null }, ::handlerFor) {
+            // A connection stops a legacy advertisement; advertise again.
+            rotate(force = true)
+        }
         if (!hasBluetoothPermissions()) {
             Nutus.update { it.copy(error = "Bluetooth permissions are missing") }
             stopSelf()
@@ -126,6 +151,7 @@ class NutusService : Service() {
                 laptops = keys.laptops,
                 keystoreBacked = keys.keystoreBacked,
                 totpAccounts = totp.all,
+                sshKeys = signKeys.all,
                 paused = settings.paused,
             )
         }
@@ -199,6 +225,31 @@ class NutusService : Service() {
         Nutus.update { it.copy(totpAccounts = totp.all) }
     }
 
+    fun generateKey(label: String, alg: Alg, protection: Protection) = worker.execute {
+        try {
+            signKeys.generate(label, Purpose.SshAuth, alg, protection)
+            Nutus.update { it.copy(sshKeys = signKeys.all, error = null, notice = "Created $label") }
+        } catch (e: Exception) {
+            Log.w(TAG, "key generation failed", e)
+            Nutus.update { it.copy(error = "Could not create the key: ${e.message}") }
+        }
+    }
+
+    fun removeKey(idHex: String) = worker.execute {
+        signKeys.remove(idHex)
+        Nutus.update { it.copy(sshKeys = signKeys.all) }
+    }
+
+    fun forgetHost(idHex: String, fingerprint: String) = worker.execute {
+        signKeys.forgetHost(idHex, fingerprint)
+        Nutus.update { it.copy(sshKeys = signKeys.all) }
+    }
+
+    fun untrustHost(idHex: String, fingerprint: String) = worker.execute {
+        signKeys.untrust(idHex, fingerprint)
+        Nutus.update { it.copy(sshKeys = signKeys.all) }
+    }
+
     fun setPaused(paused: Boolean) {
         settings.paused = paused
         Nutus.update { it.copy(paused = paused) }
@@ -208,9 +259,11 @@ class NutusService : Service() {
 
     private val requests = RequestHandler { laptop, msg, reply ->
         when (msg) {
-            is Message.ListKeys -> reply(Message.Keys(responder.keys(msg.v1.purpose)))
+            is Message.ListKeys -> reply(
+                Message.Keys(Keys(responder.keys(msg.v1.purpose).keys + ssh.keys(msg.v1.purpose))),
+            )
             is Message.TotpRequest -> responder.request(laptop, msg.v1, Via.BLE) { reply(Message.TotpResponse(it)) }
-            is Message.SignRequest -> reply(Message.SignResponse(SignResponse.Failure(notYet())))
+            is Message.SignRequest -> ssh.request(laptop, msg.v1, Via.BLE) { reply(Message.SignResponse(it)) }
             is Message.ImportKey -> reply(Message.ImportResult(ImportResult.Failure(notYet())))
             else -> {}
         }
@@ -341,12 +394,12 @@ class NutusService : Service() {
     }
 
     /** Advertises the right tag now and schedules the next rotation. */
-    private fun rotate() {
+    private fun rotate(force: Boolean = false) {
         val p = pairing
         val now = System.currentTimeMillis() / 1000
         when {
-            p != null -> adv.advertise(blePairingAdvTag(p.qr.pairingSecret), fast = true)
-            keys.laptops.isNotEmpty() -> adv.advertise(bleAdvTag(keys.advKey, now.toULong()), fast = false)
+            p != null -> adv.advertise(blePairingAdvTag(p.qr.pairingSecret), fast = true, force = force)
+            keys.laptops.isNotEmpty() -> adv.advertise(bleAdvTag(keys.advKey, now.toULong()), fast = false, force = force)
             else -> adv.stop()
         }
         scheduleRotation(now)

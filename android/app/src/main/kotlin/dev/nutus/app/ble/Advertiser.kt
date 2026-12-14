@@ -37,10 +37,15 @@ class Advertiser(context: Context) {
         }
     }
 
-    /** Advertises `tag`; `fast` while pairing (shorter interval, discoverable). */
+    /**
+     * Advertises `tag`; `fast` while pairing (shorter interval, discoverable).
+     * `force` starts again even with the same tag: a connection on a legacy
+     * connectable advertisement stops it in the controller, and the stack
+     * does not always resume it after the disconnection.
+     */
     @Synchronized
-    fun advertise(tag: ByteArray, fast: Boolean) {
-        if (current?.contentEquals(tag) == true && this.fast == fast) return
+    fun advertise(tag: ByteArray, fast: Boolean, force: Boolean = false) {
+        if (!force && current?.contentEquals(tag) == true && this.fast == fast) return
         stop()
         val adv = manager.adapter?.bluetoothLeAdvertiser ?: return
         val settings = AdvertiseSettings.Builder()

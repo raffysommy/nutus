@@ -6,7 +6,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import dev.nutus.app.R
+import dev.nutus.core.ssh.SshEvent
 import dev.nutus.core.totp.TotpEvent
+import org.json.JSONArray
 import java.io.File
 import org.json.JSONObject
 
@@ -34,12 +36,7 @@ class AuditLog(private val context: Context) {
             .put("origin", e.origin)
             .put("outcome", e.outcome)
             .apply { e.reason?.let { put("reason", it) } }
-        if (file.length() > MAX_BYTES) {
-            // Keep the newer half.
-            val lines = file.readLines()
-            file.writeText(lines.drop(lines.size / 2).joinToString("\n", postfix = "\n"))
-        }
-        file.appendText(line.toString() + "\n")
+        append(line)
         if (e.outcome == "automatic" || e.outcome == "approved") {
             nm.notify(
                 NOTIFICATION_ID,
@@ -51,6 +48,43 @@ class AuditLog(private val context: Context) {
                     .build(),
             )
         }
+    }
+
+    @Synchronized
+    fun ssh(e: SshEvent) {
+        append(
+            JSONObject()
+                .put("time", e.time)
+                .put("op", "ssh")
+                .put("laptop", e.laptop)
+                .put("key", e.key)
+                .put("outcome", e.outcome)
+                .apply {
+                    e.host?.let { put("host", it) }
+                    if (e.hops.isNotEmpty()) put("hops", JSONArray(e.hops))
+                    e.reason?.let { put("reason", it) }
+                },
+        )
+        if (e.outcome == "automatic" || e.outcome == "approved") {
+            nm.notify(
+                NOTIFICATION_ID,
+                Notification.Builder(context, CHANNEL)
+                    .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                    .setContentTitle(context.getString(R.string.ssh_signed_title, e.key))
+                    .setContentText(context.getString(R.string.ssh_signed_text, e.laptop, e.host ?: context.getString(R.string.unknown_host_short)))
+                    .setAutoCancel(true)
+                    .build(),
+            )
+        }
+    }
+
+    private fun append(line: JSONObject) {
+        if (file.length() > MAX_BYTES) {
+            // Keep the newer half.
+            val lines = file.readLines()
+            file.writeText(lines.drop(lines.size / 2).joinToString("\n", postfix = "\n"))
+        }
+        file.appendText(line.toString() + "\n")
     }
 
     /** The newest entries, newest first. */

@@ -47,6 +47,8 @@ pub enum SshError {
     AlgMismatch,
     #[error("the session does not match the bound host")]
     SessionMismatch,
+    #[error("the request names a host key other than the bound host's")]
+    HostMismatch,
     #[error("a host other than the last is not marked as forwarding")]
     BadChain,
     #[error("malformed signature from the key store")]
@@ -67,6 +69,7 @@ impl SshError {
             Self::KeyMismatch => "key-mismatch",
             Self::AlgMismatch => "alg-mismatch",
             Self::SessionMismatch => "session-mismatch",
+            Self::HostMismatch => "host-mismatch",
             Self::BadChain => "bad-chain",
             Self::BadSignature => "bad-signature",
         }
@@ -468,6 +471,10 @@ pub struct UserAuth {
     pub alg: String,
     /// The key, SSH wire format.
     pub key: Vec<u8>,
+    /// The server's host key, for `publickey-hostbound-v00@openssh.com`
+    /// (OpenSSH 8.9+, PROTOCOL 2.5): the server refuses the signature
+    /// unless it is its own key.
+    pub host_key: Option<Vec<u8>>,
 }
 
 /// Parses the data of an agent sign request as a user-authentication
@@ -484,11 +491,25 @@ pub fn parse_userauth(data: &[u8]) -> Result<UserAuth, SshError> {
     }
     let user = r.text().map_err(not)?.to_owned();
     let service = r.text().map_err(not)?.to_owned();
-    if r.string().map_err(not)? != b"publickey" || !r.bool().map_err(not)? {
+    let hostbound = match r.string().map_err(not)? {
+        b"publickey" => false,
+        HOSTBOUND => true,
+        _ => return Err(SshError::NotUserAuth),
+    };
+    if !r.bool().map_err(not)? {
         return Err(SshError::NotUserAuth);
     }
     let alg = r.text().map_err(not)?.to_owned();
     let key = r.string().map_err(not)?.to_vec();
+    let host_key = if hostbound {
+        let k = r.string().map_err(not)?;
+        if k.is_empty() {
+            return Err(SshError::NotUserAuth);
+        }
+        Some(k.to_vec())
+    } else {
+        None
+    };
     r.finish().map_err(not)?;
     if session_id.is_empty() {
         return Err(SshError::NotUserAuth);
@@ -499,8 +520,12 @@ pub fn parse_userauth(data: &[u8]) -> Result<UserAuth, SshError> {
         service,
         alg,
         key,
+        host_key,
     })
 }
+
+/// The user-authentication method that names the server's host key.
+pub const HOSTBOUND: &[u8] = b"publickey-hostbound-v00@openssh.com";
 
 /// A host that the request passes through, verified by its signature.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -578,6 +603,9 @@ pub fn check_auth(
     }
     if last.session_id != ua.session_id {
         return Err(SshError::SessionMismatch);
+    }
+    if ua.host_key.as_ref().is_some_and(|k| *k != last.host_key) {
+        return Err(SshError::HostMismatch);
     }
     let destination = hosts.pop();
     Ok(AuthCheck {

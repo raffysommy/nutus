@@ -594,10 +594,15 @@ def ssh_auth(data, key, flags, binds):
         user, i = ssh_read(data, i + 1)
         _service, i = ssh_read(data, i)
         method, i = ssh_read(data, i)
-        if method != b"publickey" or data[i] == 0:
+        if method not in (b"publickey", b"publickey-hostbound-v00@openssh.com") or data[i] == 0:
             raise SshError("not-userauth")
         alg, i = ssh_read(data, i + 1)
         kblob, i = ssh_read(data, i)
+        named_host = None
+        if method != b"publickey":
+            named_host, i = ssh_read(data, i)
+            if not named_host:
+                raise SshError("not-userauth")
         if i != len(data) or not sid:
             raise SshError("not-userauth")
     except (SshError, IndexError):
@@ -617,6 +622,8 @@ def ssh_auth(data, key, flags, binds):
         return {"user": user.decode(), "destination": None, "hops": hosts}
     if h(binds[-1]["session_id"]) != sid:
         raise SshError("session-mismatch")
+    if named_host is not None and named_host != h(binds[-1]["host_key"]):
+        raise SshError("host-mismatch")
     return {"user": user.decode(), "destination": hosts[-1], "hops": hosts[:-1]}
 
 

@@ -2138,16 +2138,37 @@ impl TestKey {
 }
 
 fn ssh_userauth(session_id: &[u8], user: &str, alg: &str, key: &[u8]) -> Vec<u8> {
+    ssh_userauth_method(session_id, user, alg, key, None)
+}
+
+/// With `host`, the `publickey-hostbound-v00@openssh.com` form.
+fn ssh_userauth_method(
+    session_id: &[u8],
+    user: &str,
+    alg: &str,
+    key: &[u8],
+    host: Option<&[u8]>,
+) -> Vec<u8> {
     use crate::ssh::put_string;
     let mut d = Vec::new();
     put_string(&mut d, session_id);
     d.push(50);
     put_string(&mut d, user.as_bytes());
     put_string(&mut d, b"ssh-connection");
-    put_string(&mut d, b"publickey");
+    put_string(
+        &mut d,
+        if host.is_some() {
+            crate::ssh::HOSTBOUND
+        } else {
+            b"publickey"
+        },
+    );
     d.push(1);
     put_string(&mut d, alg.as_bytes());
     put_string(&mut d, key);
+    if let Some(h) = host {
+        put_string(&mut d, h);
+    }
     d
 }
 
@@ -2481,6 +2502,63 @@ pub fn generate_ssh() -> Result<SshFile> {
         ),
     ];
     cases.push(("empty", Vec::new(), p2_blob.clone(), 0, vec![]));
+    // OpenSSH 8.9+: the request names the server's host key.
+    let hb = |s: &[u8], host: &[u8]| ssh_userauth_method(s, user, p256_alg, &p2_blob, Some(host));
+    cases.extend([
+        (
+            "hostbound-unbound",
+            hb(&sb, &ed_blob),
+            p2_blob.clone(),
+            0,
+            vec![],
+        ),
+        (
+            "hostbound-direct",
+            hb(&sb, &ed_blob),
+            p2_blob.clone(),
+            0,
+            vec![host_b(&sb, false)?],
+        ),
+        (
+            "hostbound-forwarded",
+            hb(&sb, &ed_blob),
+            p2_blob.clone(),
+            0,
+            vec![host_a(&sa, true)?, host_b(&sb, false)?],
+        ),
+        (
+            "hostbound-beyond-last-hop",
+            hb(&sb, &ed_blob),
+            p2_blob.clone(),
+            0,
+            vec![host_a(&sa, true)?],
+        ),
+        (
+            "hostbound-other-host",
+            hb(&sb, &p3_blob),
+            p2_blob.clone(),
+            0,
+            vec![host_b(&sb, false)?],
+        ),
+        (
+            "hostbound-empty-host",
+            hb(&sb, &[]),
+            p2_blob.clone(),
+            0,
+            vec![],
+        ),
+        (
+            "hostbound-missing-host",
+            {
+                let mut d = hb(&sb, &ed_blob);
+                d.truncate(d.len() - 4 - ed_blob.len());
+                d
+            },
+            p2_blob.clone(),
+            0,
+            vec![],
+        ),
+    ]);
     let auth = cases
         .into_iter()
         .map(|(name, data, key, flags, binds)| {

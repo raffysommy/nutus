@@ -17,7 +17,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -30,8 +41,9 @@ import dev.nutus.app.R
 
 /**
  * Shows one pending request and asks for a biometric (or the device
- * credential) before approving. Fields relayed by the laptop are marked as
- * reported by it.
+ * credential) before approving: what the phone verified in one card, what
+ * the laptop reported in another. Keys that need authentication on every
+ * use are unlocked by this prompt (`CryptoObject`).
  */
 class ApprovalActivity : ComponentActivity() {
     private var request: PendingApproval? = null
@@ -49,20 +61,39 @@ class ApprovalActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 Surface(Modifier.fillMaxSize()) {
+                    var trust by remember { mutableStateOf(false) }
                     Column(
-                        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+                        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Text(getString(R.string.approve_totp_title, p.account), style = MaterialTheme.typography.headlineSmall)
+                        Text(p.title, style = MaterialTheme.typography.headlineSmall)
+                        p.warning?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
+                        }
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(getString(R.string.approve_laptop, p.laptop))
-                                Text(getString(R.string.approve_site_reported, p.origin))
-                                Text(getString(R.string.approve_why, p.why), style = MaterialTheme.typography.bodySmall)
+                                Text(getString(R.string.verified_by_phone), style = MaterialTheme.typography.labelLarge)
+                                Field(getString(R.string.field_laptop), p.laptop)
+                                for ((k, v) in p.verified) Field(k, v)
+                            }
+                        }
+                        if (p.reported.isNotEmpty()) {
+                            OutlinedCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(getString(R.string.reported_by_laptop), style = MaterialTheme.typography.labelLarge)
+                                    for ((k, v) in p.reported) Field(k, v)
+                                }
+                            }
+                        }
+                        Text(getString(R.string.approve_why, p.why), style = MaterialTheme.typography.bodySmall)
+                        if (p.canTrust) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = trust, onCheckedChange = { trust = it })
+                                Text(getString(R.string.trust_always))
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(onClick = ::authenticate) { Text(getString(R.string.approve)) }
+                            Button(onClick = { authenticate(trust) }) { Text(getString(R.string.approve)) }
                             OutlinedButton(onClick = { answer(false) }) { Text(getString(R.string.decline)) }
                         }
                     }
@@ -71,26 +102,37 @@ class ApprovalActivity : ComponentActivity() {
         }
     }
 
-    private fun authenticate() {
-        val prompt = BiometricPrompt.Builder(this)
-            .setTitle(getString(R.string.approve_totp_title, request?.account ?: ""))
-            .setSubtitle(request?.origin ?: "")
-            .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
-            .build()
-        prompt.authenticate(
-            CancellationSignal(),
-            mainExecutor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    UnlockTracker.mark()
-                    answer(true)
-                }
-            },
-        )
+    @Composable
+    private fun Field(label: String, value: String) {
+        Column {
+            Text(label, style = MaterialTheme.typography.bodySmall)
+            Text(value, fontFamily = if (value.startsWith("SHA256:")) FontFamily.Monospace else FontFamily.Default)
+        }
     }
 
-    private fun answer(ok: Boolean) {
-        request?.answer(ok)
+    private fun authenticate(trust: Boolean) {
+        val r = request ?: return
+        val prompt = BiometricPrompt.Builder(this)
+            .setTitle(r.title)
+            .setSubtitle(r.laptop)
+            .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
+            .build()
+        val callback = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                UnlockTracker.mark()
+                answer(true, trust, result.cryptoObject?.signature)
+            }
+        }
+        val crypto = r.crypto
+        if (crypto != null) {
+            prompt.authenticate(BiometricPrompt.CryptoObject(crypto), CancellationSignal(), mainExecutor, callback)
+        } else {
+            prompt.authenticate(CancellationSignal(), mainExecutor, callback)
+        }
+    }
+
+    private fun answer(ok: Boolean, trust: Boolean = false, authenticated: Any? = null) {
+        request?.answer(ok, trust, authenticated)
         finish()
     }
 
