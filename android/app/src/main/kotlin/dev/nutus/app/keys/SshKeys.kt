@@ -80,7 +80,8 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
                 }
                 else -> {
                     setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                    setDigests(KeyProperties.DIGEST_SHA256)
+                    // OpenPGP: the laptop hashes, the phone signs the digest.
+                    setDigests(if (purpose == Purpose.OpenPgp) KeyProperties.DIGEST_NONE else KeyProperties.DIGEST_SHA256)
                 }
             }
             when (protection) {
@@ -204,7 +205,7 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
             wrapped = c.iv + c.doFinal(pkcs8)
             Storage.Software
         } else {
-            keystoreImport(alias(plan.id), plan.alg, pkcs8, protection)
+            keystoreImport(alias(plan.id), plan.alg, purpose, pkcs8, protection)
         }
         val key = SshKey(
             id = plan.id,
@@ -223,17 +224,17 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
         return key
     }
 
-    private fun keystoreImport(alias: String, alg: Alg, sent: ByteArray, protection: Protection): Storage {
+    private fun keystoreImport(alias: String, alg: Alg, purpose: Purpose, sent: ByteArray, protection: Protection): Storage {
         // Ed25519 as RFC 8410 v1: Conscrypt refuses the v2 form.
         val pkcs8 = importCanonicalPkcs8(sent)
         try {
-            return keystoreImportCanonical(alias, alg, pkcs8, protection)
+            return keystoreImportCanonical(alias, alg, purpose, pkcs8, protection)
         } finally {
             pkcs8.fill(0)
         }
     }
 
-    private fun keystoreImportCanonical(alias: String, alg: Alg, pkcs8: ByteArray, protection: Protection): Storage {
+    private fun keystoreImportCanonical(alias: String, alg: Alg, purpose: Purpose, pkcs8: ByteArray, protection: Protection): Storage {
         val factory = when (alg) {
             Alg.Ed25519 -> "Ed25519"
             Alg.Rsa -> "RSA"
@@ -243,11 +244,16 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
         val cert = CertificateFactory.getInstance("X.509")
             .generateCertificate(importCertificate(pkcs8).inputStream()) as X509Certificate
         fun spec(strongBox: Boolean) = KeyProtection.Builder(KeyProperties.PURPOSE_SIGN).apply {
-            when (alg) {
-                Alg.Ed25519 -> setDigests(KeyProperties.DIGEST_NONE)
-                Alg.EcdsaP384 -> setDigests(KeyProperties.DIGEST_SHA384)
-                Alg.EcdsaP521 -> setDigests(KeyProperties.DIGEST_SHA512)
-                Alg.Rsa -> {
+            when {
+                // OpenPGP: the laptop hashes, the phone signs the digest (RSA: DigestInfo added by the core).
+                purpose == Purpose.OpenPgp -> {
+                    setDigests(KeyProperties.DIGEST_NONE)
+                    if (alg == Alg.Rsa) setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+                }
+                alg == Alg.Ed25519 -> setDigests(KeyProperties.DIGEST_NONE)
+                alg == Alg.EcdsaP384 -> setDigests(KeyProperties.DIGEST_SHA384)
+                alg == Alg.EcdsaP521 -> setDigests(KeyProperties.DIGEST_SHA512)
+                alg == Alg.Rsa -> {
                     setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA512)
                     setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
                 }
@@ -313,7 +319,14 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
 
     /** The Keystore signature for `key`; for RSA the agent flags pick the hash. */
     private fun signature(key: SshKey, flags: UInt): Signature = Signature.getInstance(
-        when (key.alg) {
+        if (key.purpose == Purpose.OpenPgp) {
+            // The data is the digest (RSA: DigestInfo ‖ digest), from openpgpSignInput.
+            when (key.alg) {
+                Alg.Ed25519 -> "Ed25519"
+                Alg.Rsa -> "NONEwithRSA"
+                else -> "NONEwithECDSA"
+            }
+        } else when (key.alg) {
             Alg.Ed25519 -> "Ed25519"
             Alg.EcdsaP384 -> "SHA384withECDSA"
             Alg.EcdsaP521 -> "SHA512withECDSA"

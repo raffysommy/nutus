@@ -136,6 +136,7 @@ private fun copyPublicKey(context: Context, k: SshKey) {
 private fun purposeName(p: Purpose) = when (p) {
     Purpose.SshAuth -> stringResource(R.string.purpose_login)
     Purpose.GitSsh -> stringResource(R.string.purpose_git)
+    Purpose.OpenPgp -> stringResource(R.string.purpose_pgp)
     else -> p.toString()
 }
 
@@ -148,7 +149,7 @@ private fun algName(alg: Alg) = when (alg) {
     else -> alg.toString()
 }
 
-/** Purpose (`ssh-auth` or `git-ssh`), algorithm and protection: chosen once, at creation. */
+/** Purpose (`ssh-auth`, `git-ssh` or `openpgp`), algorithm and protection: chosen once, at creation. */
 @Composable
 private fun CreateKeyDialog(onDone: () -> Unit) {
     var label by remember { mutableStateOf("") }
@@ -170,11 +171,15 @@ private fun CreateKeyDialog(onDone: () -> Unit) {
                     purpose = Purpose.GitSsh
                     protection = Protection.AppPolicy
                 }
+                Choice(purpose == Purpose.OpenPgp, stringResource(R.string.purpose_pgp_long)) {
+                    purpose = Purpose.OpenPgp
+                    protection = Protection.AppPolicy
+                }
                 Text(stringResource(R.string.ssh_alg), style = MaterialTheme.typography.labelLarge)
                 Choice(alg == Alg.EcdsaP256, stringResource(R.string.ssh_alg_p256)) { alg = Alg.EcdsaP256 }
                 if (SshKeys.ed25519Available) Choice(alg == Alg.Ed25519, stringResource(R.string.ssh_alg_ed25519)) { alg = Alg.Ed25519 }
                 Text(stringResource(R.string.ssh_protection), style = MaterialTheme.typography.labelLarge)
-                if (purpose == Purpose.GitSsh) {
+                if (purpose == Purpose.GitSsh || purpose == Purpose.OpenPgp) {
                     Choice(protection == Protection.AppPolicy, stringResource(R.string.git_app_policy)) { protection = Protection.AppPolicy }
                     Choice(protection == Protection.PerUse, stringResource(R.string.git_per_use)) { protection = Protection.PerUse }
                 } else {

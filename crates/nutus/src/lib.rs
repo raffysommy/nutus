@@ -6,6 +6,7 @@ pub mod browser;
 pub mod channel;
 pub mod daemon;
 pub mod git;
+pub mod gpg;
 pub mod keyfile;
 pub mod link;
 pub mod native_host;

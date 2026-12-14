@@ -11,8 +11,9 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use nutus_core::msg::{
-    Alg, FailureStatus, ImportKey, ImportResult, KeyInfo, ListKeys, Message, Protection, Purpose,
-    RotateKey, RotateResult, TotpRequest, TotpResponse,
+    Alg, ContextField, FailureStatus, ImportKey, ImportResult, KeyInfo, ListKeys, Message,
+    PayloadKind, Protection, Purpose, RotateKey, RotateResult, SignPayload, SignRequest,
+    SignResponse, TotpRequest, TotpResponse,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -77,6 +78,19 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
+    /// An OpenPGP signature over a digest the caller computed (`nutus-gpg`):
+    /// the phone's raw signature. Works over ntfy like Git signing.
+    PgpSign {
+        /// Hex key id.
+        key: String,
+        /// Hex digest.
+        digest: String,
+        /// `sha256`, `sha384` or `sha512`.
+        hash: String,
+        /// Context shown on the phone as reported by the laptop.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        context: Vec<(String, String)>,
+    },
 }
 
 /// A key as `nutus keys` shows it.
@@ -95,6 +109,9 @@ pub struct KeyView {
     /// `authorized_keys` line, when the key has a public key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorized_key: Option<String>,
+    /// SubjectPublicKeyInfo DER, hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spki: Option<String>,
 }
 
 impl From<&KeyInfo> for KeyView {
@@ -117,6 +134,7 @@ impl From<&KeyInfo> for KeyView {
             created: k.created,
             retiring: k.retiring,
             authorized_key,
+            spki: k.public_key.as_ref().map(hex::encode),
         }
     }
 }
@@ -193,6 +211,9 @@ pub struct Response {
     /// Hosts the rotated key was used for (SHA256 fingerprints).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosts: Option<Vec<String>>,
+    /// The phone's raw signature, hex (for `pgp-sign`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 impl Response {
@@ -300,6 +321,12 @@ async fn connection(
                 created,
             }) => import(&commands, &pkcs8, &purpose, &protection, label, created).await,
             Ok(Request::Rotate { key, alg, label }) => rotate(&commands, &key, alg, label).await,
+            Ok(Request::PgpSign {
+                key,
+                digest,
+                hash,
+                context,
+            }) => pgp_sign(&commands, &key, &digest, hash, context).await,
             Ok(Request::TotpAccounts) => match totp_accounts(&commands).await {
                 Ok(a) => Response {
                     ok: true,
@@ -399,11 +426,51 @@ async fn import(
                 created: created.unwrap_or_default(),
                 retiring: false,
                 authorized_key: None,
+                spki: None,
             }),
             ..Response::default()
         },
         Ok(Message::ImportResult(ImportResult::Failure(f))) => {
             Response::err(failure_text("import", &f))
+        }
+        Ok(other) => Response::err(format!("unexpected response type {}", other.type_id())),
+        Err(e) => Response::err(e),
+    }
+}
+
+async fn pgp_sign(
+    commands: &mpsc::Sender<Command>,
+    key: &str,
+    digest: &str,
+    hash: String,
+    context: Vec<(String, String)>,
+) -> Response {
+    let (Ok(key_id), Ok(digest)) = (hex::decode(key), hex::decode(digest)) else {
+        return Response::err("bad request: key and digest are hex");
+    };
+    let msg = Message::SignRequest(SignRequest {
+        key_id,
+        purpose: Purpose::OpenPgp,
+        payload: SignPayload {
+            kind: PayloadKind::OpenPgp,
+            data: digest,
+            hash_alg: Some(hash),
+        },
+        flags: 0,
+        session_binds: Vec::new(),
+        reported: context
+            .into_iter()
+            .map(|(name, value)| ContextField { name, value })
+            .collect(),
+    });
+    match ask(commands, msg, crate::ssh_agent::SIGN_LIMIT).await {
+        Ok(Message::SignResponse(SignResponse::Signature { signature })) => Response {
+            ok: true,
+            signature: Some(hex::encode(signature)),
+            ..Response::default()
+        },
+        Ok(Message::SignResponse(SignResponse::Failure(f))) => {
+            Response::err(failure_text("signature", &f))
         }
         Ok(other) => Response::err(format!("unexpected response type {}", other.type_id())),
         Err(e) => Response::err(e),

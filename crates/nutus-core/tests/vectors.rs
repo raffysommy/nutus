@@ -79,3 +79,10 @@ fn totp() {
 fn ssh() {
     assert!(run("ssh.json") >= 40);
 }
+
+#[test]
+fn openpgp() {
+    // keys, signatures, certificates, secret keys, secret key errors,
+    // refused sign inputs, sign inputs of the signatures.
+    assert_eq!(run("openpgp.json"), 5 + 5 + 5 + 5 + 3 + 4 + 5);
+}

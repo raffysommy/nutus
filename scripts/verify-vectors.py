@@ -794,6 +794,157 @@ def verify_ssh(protocol):
         check(got == want, f"ssh: sshsig {v['name']}")
 
 
+# --- OpenPGP (openpgp.json): an independent encoder, plus GnuPG itself ---
+
+PGP_OIDS = {"secp256r1": "2a8648ce3d030107", "secp384r1": "2b81040022", "secp521r1": "2b81040023"}
+
+
+def pgp_mpi(b):
+    b = b.lstrip(b"\0")
+    bits = (len(b) - 1) * 8 + b[0].bit_length() if b else 0
+    return bits.to_bytes(2, "big") + b
+
+
+def pgp_key_body(spki, created):
+    pub = serialization.load_der_public_key(spki)
+    body = b"\x04" + created.to_bytes(4, "big")
+    if isinstance(pub, ed25519.Ed25519PublicKey):
+        oid = bytes.fromhex("2b06010401da470f01")
+        raw = pub.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        return body + bytes([22, len(oid)]) + oid + pgp_mpi(b"\x40" + raw)
+    if isinstance(pub, ec.EllipticCurvePublicKey):
+        oid = bytes.fromhex(PGP_OIDS[pub.curve.name])
+        point = pub.public_bytes(serialization.Encoding.X962,
+                                 serialization.PublicFormat.UncompressedPoint)
+        return body + bytes([19, len(oid)]) + oid + pgp_mpi(point)
+    n = pub.public_numbers()
+    return (body + bytes([1]) + pgp_mpi(n.n.to_bytes((n.n.bit_length() + 7) // 8, "big"))
+            + pgp_mpi(n.e.to_bytes((n.e.bit_length() + 7) // 8, "big")))
+
+
+def pgp_packet(tag, body):
+    n = len(body)
+    if n < 192:
+        hdr = bytes([n])
+    elif n < 8384:
+        hdr = bytes([((n - 192) >> 8) + 192, (n - 192) & 0xff])
+    else:
+        hdr = b"\xff" + n.to_bytes(4, "big")
+    return bytes([0xc0 | tag]) + hdr + body
+
+
+def pgp_fingerprint(body):
+    return hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper()
+
+
+PGP_HASH = {"ecdsa-p384": "sha384", "ecdsa-p521": "sha512"}
+DIGEST_INFO = {"sha256": "3031300d060960864801650304020105000420"}
+
+
+def pgp_sign_input(alg, hash_name, digest):
+    """What the phone signs; None when it must refuse."""
+    if alg not in ("ed25519", "ecdsa-p256", "ecdsa-p384", "ecdsa-p521", "rsa"):
+        return None
+    want = PGP_HASH.get(alg, "sha256")
+    if hash_name != want or len(digest) != hashlib.new(want).digest_size:
+        return None
+    return bytes.fromhex(DIGEST_INFO[want]) + digest if alg == "rsa" else digest
+
+
+def pgp_raw_ok(spki, sign_input, raw):
+    pub = serialization.load_der_public_key(spki)
+    try:
+        if isinstance(pub, ed25519.Ed25519PublicKey):
+            pub.verify(raw, sign_input)
+        elif isinstance(pub, ec.EllipticCurvePublicKey):
+            algo = {32: hashes.SHA256(), 48: hashes.SHA384(), 64: hashes.SHA512()}[len(sign_input)]
+            pub.verify(raw, sign_input, ec.ECDSA(utils.Prehashed(algo)))
+        else:
+            return pub.recover_data_from_signature(raw, padding.PKCS1v15(), None) == sign_input
+        return True
+    except InvalidSignature:
+        return False
+
+
+def gpg(home, *args, data=None):
+    return subprocess.run(["gpg", "--batch", "--no-tty", "--homedir", home, *args],
+                          input=data, capture_output=True)
+
+
+def gpg_colons(home, *args, data=None):
+    r = gpg(home, "--with-colons", *args, data=data)
+    return [l.split(":") for l in r.stdout.decode().splitlines()]
+
+
+def verify_openpgp(protocol):
+    data = json.loads((protocol / "vectors" / "openpgp.json").read_text())
+    keys = {}
+    for k in data["keys"]:
+        body = pgp_key_body(h(k["spki"]), k["created"])
+        check(h(k["public_key_packet"]) == pgp_packet(6, body),
+              f"openpgp: {k['name']}: public key packet")
+        check(pgp_fingerprint(body) == k["fingerprint"], f"openpgp: {k['name']}: fingerprint")
+        priv = serialization.load_der_private_key(h(k["pkcs8"]), password=None)
+        spki = priv.public_key().public_bytes(serialization.Encoding.DER,
+                                              serialization.PublicFormat.SubjectPublicKeyInfo)
+        check(spki == h(k["spki"]), f"openpgp: {k['name']}: pkcs8 matches spki")
+        keys[k["name"]] = k
+    for group in ("certificates", "signatures"):
+        for v in data[group]:
+            k = keys[v["key"]]
+            hash_name = v.get("hash", PGP_HASH.get(k["alg"], "sha256"))
+            si = pgp_sign_input(k["alg"], hash_name, h(v["digest"]))
+            check(si is not None and si.hex() == v.get("sign_input", si.hex()),
+                  f"openpgp: {group} {v['key']}: sign input")
+            check(pgp_raw_ok(h(k["spki"]), si, h(v["raw"])), f"openpgp: {group} {v['key']}: raw signature")
+    for e in data["sign_input_errors"]:
+        check(pgp_sign_input(e["alg"], e["hash"], h(e["digest"])) is None,
+              f"openpgp: sign input {e['alg']}/{e['hash']} refused")
+    with tempfile.TemporaryDirectory() as home:
+        for c in data["certificates"]:
+            r = gpg(home, "--import", data=c["armored"].encode())
+            check(r.returncode == 0, f"openpgp: gpg imports certificate {c['key']}")
+        rows = gpg_colons(home, "--check-sigs")
+        fprs = [r[9] for r in rows if r[0] == "fpr"]
+        check(sorted(fprs) == sorted(k["fingerprint"] for k in data["keys"]),
+              "openpgp: gpg sees the vector fingerprints")
+        sigs = [r for r in rows if r[0] == "sig"]
+        check(len(sigs) == len(data["certificates"]) and all(r[1] == "!" for r in sigs),
+              "openpgp: gpg checks every self-certification")
+        uids = [r[9] for r in rows if r[0] == "uid"]
+        check(sorted(uids) == sorted(c["user_id"] for c in data["certificates"]), "openpgp: user IDs")
+        for s in data["signatures"]:
+            sig = Path(home) / "sig.asc"
+            doc = Path(home) / "doc"
+            sig.write_text(s["armored"])
+            doc.write_bytes(h(s["data"]))
+            r = gpg(home, "--status-fd=1", "--verify", str(sig), str(doc))
+            valid = [l.split() for l in r.stdout.decode().splitlines() if l.startswith("[GNUPG:] VALIDSIG")]
+            check(r.returncode == 0 and valid and valid[0][2] == keys[s["key"]]["fingerprint"],
+                  f"openpgp: gpg verifies signature {s['key']}")
+    for v in data["secret_keys"]:
+        with tempfile.TemporaryDirectory() as home:
+            rows = gpg_colons(home, "--show-keys", data=v["armored"].encode())
+            check([r[9] for r in rows if r[0] == "fpr"][0] == v["fingerprint"],
+                  f"openpgp: secret {v['name']}: fingerprint (gpg)")
+            check([r[9] for r in rows if r[0] == "uid"] == v["user_ids"], f"openpgp: secret {v['name']}: user IDs")
+            created = [int(r[5]) for r in rows if r[0] in ("pub", "sec")][0]
+            check(created == v["created"], f"openpgp: secret {v['name']}: creation time")
+            pub = gpg_colons(home, "--show-keys", data=h(v["public_cert"]))
+            check([r[0] for r in pub if r[0] in ("pub", "sec")] == ["pub"]
+                  and [r[9] for r in pub if r[0] == "fpr"] == [r[9] for r in rows if r[0] == "fpr"],
+                  f"openpgp: secret {v['name']}: public certificate")
+        priv = serialization.load_der_private_key(h(v["pkcs8"]), password=None)
+        check(import_alg(priv) == v["alg"], f"openpgp: secret {v['name']}: alg")
+        spki = priv.public_key().public_bytes(serialization.Encoding.DER,
+                                              serialization.PublicFormat.SubjectPublicKeyInfo)
+        check(pgp_fingerprint(pgp_key_body(spki, v["created"])) == v["fingerprint"],
+              f"openpgp: secret {v['name']}: the PKCS#8 keeps the fingerprint")
+    for e in data["secret_key_errors"]:
+        check(e["error"] in ("passphrase", "armor", "packet", "unsupported"),
+              f"openpgp: secret error {e['name']}")
+
+
 def main():
     protocol = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.parent / "protocol"
     verify_cbor(protocol)
@@ -804,6 +955,7 @@ def main():
     verify_ble(protocol)
     verify_ntfy(protocol)
     verify_import(protocol)
+    verify_openpgp(protocol)
     verify_totp(protocol)
     verify_ssh(protocol)
     print(f"{CHECKED} checks, {len(FAILURES)} failures")

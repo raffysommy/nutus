@@ -121,12 +121,15 @@ class Approvals(private val context: Context) : Approver, SshApprover {
 
     override fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) {
         val c = context
+        val namespace = view.namespace
         post(
-            title = c.getString(R.string.approve_git_title, view.key.label),
-            text = c.getString(R.string.approve_git_text, view.laptop, view.namespace),
+            title = if (namespace == null) c.getString(R.string.approve_pgp_title, view.key.label)
+            else c.getString(R.string.approve_git_title, view.key.label),
+            text = if (namespace == null) c.getString(R.string.approve_pgp_text, view.laptop)
+            else c.getString(R.string.approve_git_text, view.laptop, namespace),
             laptop = view.laptop,
-            verified = listOf(
-                c.getString(R.string.field_namespace) to view.namespace,
+            verified = listOfNotNull(
+                namespace?.let { c.getString(R.string.field_namespace) to it },
                 c.getString(R.string.field_hash) to view.hashAlg,
             ),
             reported = view.reported.map { it.name to it.value },

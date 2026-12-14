@@ -1921,6 +1921,480 @@ pub fn check_import_json(json: &str) -> Result<usize> {
 }
 
 // ---------------------------------------------------------------------------
+// OpenPGP
+
+/// `protocol/vectors/openpgp.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OpenPgpFile {
+    pub format: u32,
+    pub description: String,
+    pub keys: Vec<PgpKeyVector>,
+    pub signatures: Vec<PgpSigVector>,
+    pub certificates: Vec<PgpCertVector>,
+    pub sign_input_errors: Vec<PgpSignInputError>,
+    pub secret_keys: Vec<PgpSecretVector>,
+    pub secret_key_errors: Vec<PgpSecretError>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PgpKeyVector {
+    pub name: String,
+    pub alg: String,
+    /// The phone's SubjectPublicKeyInfo and creation time.
+    pub spki: String,
+    pub created: u32,
+    pub public_key_packet: String,
+    pub fingerprint: String,
+    /// Test only: the private key behind the deterministic signatures.
+    pub pkcs8: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PgpSigVector {
+    pub key: String,
+    pub data: String,
+    pub created: u32,
+    pub hash: String,
+    /// What the laptop sends in `sign-payload` key 1.
+    pub digest: String,
+    /// What the phone signs (`sign_input`).
+    pub sign_input: String,
+    /// The phone's raw signature (deterministic test signer).
+    pub raw: String,
+    pub armored: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PgpCertVector {
+    pub key: String,
+    pub user_id: String,
+    pub created: u32,
+    pub digest: String,
+    pub raw: String,
+    pub armored: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PgpSignInputError {
+    pub alg: String,
+    pub hash: String,
+    pub digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PgpSecretVector {
+    pub name: String,
+    /// `gpg --export-secret-keys --armor` output (GnuPG 2.4).
+    pub armored: String,
+    pub passphrase: String,
+    pub fingerprint: String,
+    pub created: u32,
+    pub alg: String,
+    /// What `ImportKey` carries.
+    pub pkcs8: String,
+    pub user_ids: Vec<String>,
+    /// The same certificate with the secrets removed.
+    pub public_cert: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PgpSecretError {
+    pub name: String,
+    pub armored: String,
+    pub passphrase: String,
+    pub error: String,
+}
+
+// Throwaway keys made with GnuPG 2.4.4 (`--quick-gen-key ALG sign`,
+// passphrase "nutus test", the last one without a passphrase). Never use
+// them for anything else.
+const GPG_ED25519: &str = r"-----BEGIN PGP PRIVATE KEY BLOCK-----
+
+lIYEayBF+BYJKwYBBAHaRw8BAQdA5V2AN4ZXDy4LK9TaFjySdTs40CdGRydnGQ9v
+as6weJT+BwMCh+5KBp7ePiP/qdpld7jrt3xyIX8juCl5isIEHyH4KC6SxA9PlNyl
++uS92SbO+y+b3XDXTY3gPdeMj1JFdX41CCUFckSe7SWUCLx1W/KVk7QqTnV0dXMg
+VGVzdCBFZDI1NTE5IDxlZDI1NTE5QG51dHVzLmludmFsaWQ+iJMEExYKADsWIQSg
+ckfTT/2V6ZthyH9vqfJyNMts6QUCayBF+AIbAwULCQgHAgIiAgYVCgkICwIEFgID
+AQIeBwIXgAAKCRBvqfJyNMts6TNOAP94r4ITfnFd3ZgMjet0yvuGTxQQnkI9fyAS
+Olpbwhy+5wD/acqrqfferORYfVRaSLAU8tSmcWb1BfTcRu7wQbamfQo=
+=QO0Q
+-----END PGP PRIVATE KEY BLOCK-----
+";
+const GPG_P256: &str = r"-----BEGIN PGP PRIVATE KEY BLOCK-----
+
+lKUEayBF+xMIKoZIzj0DAQcCAwTOLxvtu5w6iV8bajs2MdhGT8dfkqTG0UdYfAIE
+V+PRjS6MbpTb+Ve6aXQOguSd4H301Yq0PI3gYvk7EKApnX38/gcDAr07VhpSifVs
+/z8SCMKgu7M14HsaSRHow58RYEHVuAUrCG+tubfrG33v6mE5jubDGdzSaeR+FSB2
+Z/vbHi3z7IFJyErlNtCPTRv7JCXoMX20JE51dHVzIFRlc3QgUDI1NiA8cDI1NkBu
+dXR1cy5pbnZhbGlkPoiTBBMTCAA7FiEEQUTa9tKd2pFyJNK0PuWuB48uIgUFAmsg
+RfsCGwMFCwkIBwICIgIGFQoJCAsCBBYCAwECHgcCF4AACgkQPuWuB48uIgXAJQEA
+glwbQymJ7jfM0DkWyWQ7IMdoGVZxEJ08PeCQhW6YndcBAIJZZNDTKhrQuOe0PY2l
+xlmYMJGRyUNoPcVmmtejtQSo
+=c0su
+-----END PGP PRIVATE KEY BLOCK-----
+";
+const GPG_P384: &str = r"-----BEGIN PGP PRIVATE KEY BLOCK-----
+
+lNIEayBF/hMFK4EEACIDAwTKjIAV+tLvSKC87IuBW/YeXx8BP0KRhxeqh5gbKl+j
+EcRi+F5YENJj8BBY4NqDyAgkqhQcp1SUxQ9IWXnAQohV2ff67gu4RAr8KHJQ+VZA
+pG2Z4L6TZokF2IE0cRTE9Dv+BwMCmWVTQIdHo0D/htyD0kjOnXUYFQl2VS9FaDQE
+0ViwFkl0WPg/heohRkjMguDslsIQVmH1oDICWu19oUSIW5ZsBhzhaWtk1qk4WZRn
+AhAQbLZLgGu+zLRSlX+q/Ww8M9W0JE51dHVzIFRlc3QgUDM4NCA8cDM4NEBudXR1
+cy5pbnZhbGlkPoizBBMTCQA7FiEEqagk5eQDXDOg1cJJ780Wls10YXcFAmsgRf4C
+GwMFCwkIBwICIgIGFQoJCAsCBBYCAwECHgcCF4AACgkQ780Wls10YXehUgF7BMWx
+4PB7piiIEAcRL7x+M+ayAb9oq0Gmn38/qmbGwITjGiNj4asChbmbIDuIHe7rAX0b
++ihuBfhqll9pWlab8bBowNJuxAKu42bNvf4rkP1yQ7CvCSA+fA4zWKbhIIHeSHM=
+=H/dD
+-----END PGP PRIVATE KEY BLOCK-----
+";
+const GPG_RSA: &str = r"-----BEGIN PGP PRIVATE KEY BLOCK-----
+
+lQPGBGsgRfwBCADqOaBuf6eyvsFkob01lPzPKzaen4sgtZtF6vozmEesL8OhbGku
+ZrK0ehaz24CEjghC2h1WLk4KQ0iaBAXa0E1irFtXFQhzjKKHQ9iaD/bL3xHqoRyg
+vpTmJCj7iM6/r6ZxMiD9wCmxtKvrqABhGyAHmDgiYbGOZqDsG4lURPLCwG4USWkz
+MFmVP/UwugO7Mzc/PF/sjce2Ij2c29JyKldX5lZQwHoYQk8qzHGV15LgbIWHgg74
+Er/MWCqBo1PSU903xL5oQxZFV15K971apExP7ZUUs09BC+7aITYGBmr8W5rgY+6G
+n7mZ+6y7zy+/M/5JuSbh+PjYJu7YVoXvy4F/ABEBAAH+BwMCz65MOC+nVlf/Tcyu
+MvKieyPtQBjZRzsCDhnKTClpZgBLSQqHm6fyW5JY2BDFNjAdSOVzCwpQjutZwCiw
+nP/HmaIwoxManSZFYjygO7Ha8mMBKmcGu3O1qVl8IrgGV7CVR/NZVP5G/3IvDGLY
+vJDD7WJFEljW4urKU1sPEUzBkiaaxCDG0/o08ubi2KZCQt1MC7AqYF+qoX3m4pA1
+cXBpB8L3fVvokPmbFa/2sLtLvwfxSmI+nmhPPdfbB/IUyc5tThTfEYCU/+eT1JW7
+AqyATfERJiqa8AwPB2oYgnMBBG2Y+ob1qESkjuDrqNmOQ7dAZjU1DFziYjGqh+L5
+rY0YlBXQOUZORVf2M0KUrWnHEhUsiGymUKLwZYXN7UfMmwV1vTCUvRGfwiXUoUgz
+MTr4DhkB0S6x8AXDDQtZXh/V+iNRG6P8iq0b/r6Ajw0WI11dKQIVkKNqayt0ncjX
+ZiW6N3s10NOI1QWt73FjEoGGhZV15hFKp81IKCNR1OuVieroahLiOxJJcu6iGgFs
+XRJxeqzOqds2/K9EB6FTrRgiRBQVKQQaSeh0Amr5Q+1tOa84l1FIAvzX1ok89+ZH
+JIdCSzeJ0WQRsaRuOQvdibyMxvvDQN305imTLrwaNfP/DYPAa2EyFi2aEDG52ZgV
+Yr9fspKTYrIRg4bquo1N5cqygIOiwWKwHeuTGYnAZP0Tf0g14sRs4o55jsa4dQbP
+ioDntTfTxBoxM2jtr0dscWGPLI+KJfuvrxil2S9wlxGtigeuz1hHXfSI4clcoHtI
+hMob6BV6yBfbxrN6hh8Sd+dFe8WCUJUmRWEX26fJGamcdwsFBNUrob+x/QFq7JnJ
+4ac0D/AWkeD+KRdFQQ5xCR+Yu9hB8zjZ5jV9nH6VrjNxGWbSZnxPeBeX6mXAHc0s
+oG1l5Kg7r9PMtCJOdXR1cyBUZXN0IFJTQSA8cnNhQG51dHVzLmludmFsaWQ+iQFR
+BBMBCgA7FiEEKe+Io00sRw4xxh5H47aE2aDv41QFAmsgRfwCGwMFCwkIBwICIgIG
+FQoJCAsCBBYCAwECHgcCF4AACgkQ47aE2aDv41RyMwf+Mv1qy0EqHvLzK+4SPa89
+2V9dNcRI5piIABwQ8pab6MyfmLsF0dUqbxNvvJP91SQJCIf4YvL9t89yP4h67Hx1
+xTMeDyZYFz5lHJWFstaKHtQG5fe+26uQhzTBA1Hs5FuRAMg44BZaRxj7VO6J/a0n
+GCuj3VE9kw8suzXadKNk9HGKo8GgR/nuVYIPR6Zr4BBWZr70NUTDXP5nYC3mvEeJ
+YCpgsnnnJHhM+q+YGFy6D32qJxCRuqwpECpXWs/NMyGmNu7Ty+MWouw6uI0mBF3y
+suuKRtm/o3AkH/cPQbhBfyWQi98vZJ4qs8puPxCLVA5dYyJZ4j9B7ai9nOXkH/g1
+Vg==
+=Mm2F
+-----END PGP PRIVATE KEY BLOCK-----
+";
+const GPG_PLAIN: &str = r"-----BEGIN PGP PRIVATE KEY BLOCK-----
+
+lFgEayBGABYJKwYBBAHaRw8BAQdAFPBDvWVUiiZrba0PhT+RA8hnJyefJ6xixnMl
+0qCZe7QAAQD2roe5pUdirAY01vZUQwbdTsVlinqveJMmTqH3tLsQ0RDxtCFOdXR1
+cyBQbGFpbiA8cGxhaW5AbnV0dXMuaW52YWxpZD6IkwQTFgoAOxYhBPCWBVhvlPBe
++kapXEPHKfBvEahmBQJrIEYAAhsDBQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheA
+AAoJEEPHKfBvEahmCegBAKZyl/bQ06q/D0jZLAbUkxpwi7mA9vOe8vDfEW0NyTRv
+AQDhYqS0Z//70v94UbLkeQ7gbdkmIbdgAYoAwMldhbp1Bw==
+=qtv3
+-----END PGP PRIVATE KEY BLOCK-----
+";
+
+const PGP_KEY_CREATED: u32 = 1_700_000_000;
+const PGP_CERT_CREATED: u32 = 1_700_000_050;
+const PGP_SIG_CREATED: u32 = 1_700_000_100;
+const PGP_PASSPHRASE: &str = "nutus test";
+
+fn pgp_err(v: &str) -> impl Fn(crate::openpgp::OpenPgpError) -> VectorError + '_ {
+    move |e| fail(v, e)
+}
+
+/// The phone's signature over `sign_input`, made here with the private key:
+/// deterministic (Ed25519, RFC 6979 ECDSA, PKCS#1 v1.5).
+fn pgp_test_sign(alg: &Alg, pkcs8: &[u8], input: &[u8]) -> Result<Vec<u8>> {
+    use p256::pkcs8::DecodePrivateKey;
+    use signature::hazmat::PrehashSigner;
+    let v = "openpgp";
+    Ok(match alg {
+        Alg::Ed25519 => crate::keyimport::ed25519_sign(pkcs8, input).map_err(|e| fail(v, e))?,
+        Alg::EcdsaP256 => {
+            let k = p256::ecdsa::SigningKey::from_pkcs8_der(pkcs8).map_err(|e| fail(v, e))?;
+            let s: p256::ecdsa::Signature = k.sign_prehash(input).map_err(|e| fail(v, e))?;
+            s.to_der().as_bytes().to_vec()
+        }
+        Alg::EcdsaP384 => {
+            let k = p384::ecdsa::SigningKey::from_pkcs8_der(pkcs8).map_err(|e| fail(v, e))?;
+            let s: p384::ecdsa::Signature = k.sign_prehash(input).map_err(|e| fail(v, e))?;
+            s.to_der().as_bytes().to_vec()
+        }
+        Alg::EcdsaP521 => {
+            let k = p521::SecretKey::from_pkcs8_der(pkcs8).map_err(|e| fail(v, e))?;
+            let k = p521::ecdsa::SigningKey::from(k);
+            let s: p521::ecdsa::Signature = k.sign_prehash(input).map_err(|e| fail(v, e))?;
+            s.to_der().as_bytes().to_vec()
+        }
+        Alg::Rsa => {
+            let k = rsa::PrivateKey::from_pkcs8_der(pkcs8).map_err(|e| fail(v, e))?;
+            k.sign(rsa::pkcs1v15::Pkcs1v15Sign::new_unprefixed(), input)
+                .map_err(|e| fail(v, e))?
+        }
+        other => return Err(fail(v, format!("{other:?}"))),
+    })
+}
+
+/// Name, algorithm, PKCS#8 and OpenPGP key of each vector key.
+type PgpKey = (String, Alg, Vec<u8>, crate::openpgp::PublicKey);
+
+fn pgp_keys() -> Result<Vec<PgpKey>> {
+    use crate::{keyimport, openpgp};
+    import_inputs()?
+        .into_iter()
+        .map(|(name, pkcs8)| {
+            let i = keyimport::inspect_pkcs8(&pkcs8).map_err(|e| fail(name, e))?;
+            let key = openpgp::PublicKey::from_spki(i.alg.clone(), &i.public_key, PGP_KEY_CREATED)
+                .map_err(pgp_err(name))?;
+            Ok((name.to_owned(), i.alg, pkcs8, key))
+        })
+        .collect()
+}
+
+fn pgp_secret_vector(name: &str, armored: &str, passphrase: &str) -> Result<PgpSecretVector> {
+    use crate::openpgp;
+    let ring = openpgp::read_secret_keys(armored.as_bytes()).map_err(pgp_err(name))?;
+    let primary = &ring.keys[0];
+    let pass = passphrase.to_owned();
+    let u = primary
+        .unlock(|| Ok(zeroize::Zeroizing::new(pass)))
+        .map_err(pgp_err(name))?;
+    if u.public.fingerprint_hex() != primary.fingerprint {
+        return Err(fail(name, "fingerprint changed"));
+    }
+    Ok(PgpSecretVector {
+        name: name.into(),
+        armored: armored.into(),
+        passphrase: passphrase.into(),
+        fingerprint: primary.fingerprint.clone(),
+        created: primary.created,
+        alg: u.public.alg.as_str().into(),
+        pkcs8: hex::encode(&*u.pkcs8),
+        user_ids: ring.user_ids.clone(),
+        public_cert: hex::encode(&ring.public_cert),
+    })
+}
+
+fn pgp_secret_inputs() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        ("ed25519", GPG_ED25519, PGP_PASSPHRASE),
+        ("ecdsa-p256", GPG_P256, PGP_PASSPHRASE),
+        ("ecdsa-p384", GPG_P384, PGP_PASSPHRASE),
+        ("rsa-2048", GPG_RSA, PGP_PASSPHRASE),
+        ("unprotected", GPG_PLAIN, ""),
+    ]
+}
+
+fn pgp_secret_error(name: &str, armored: &str, passphrase: &str) -> Result<String> {
+    let pass = passphrase.to_owned();
+    let r = crate::openpgp::read_secret_keys(armored.as_bytes()).and_then(|ring| {
+        ring.keys[0]
+            .unlock(|| Ok(zeroize::Zeroizing::new(pass)))
+            .map(|_| ())
+    });
+    match r {
+        Ok(()) => Err(fail(name, "accepted")),
+        Err(e) => Ok(e.code().into()),
+    }
+}
+
+fn pgp_secret_error_inputs() -> Vec<(&'static str, String, &'static str)> {
+    vec![
+        ("wrong-passphrase", GPG_ED25519.into(), "not the passphrase"),
+        (
+            "public-key-only",
+            GPG_ED25519.replace("PRIVATE KEY BLOCK", "PUBLIC KEY BLOCK"),
+            PGP_PASSPHRASE,
+        ),
+        ("not-armored", "hello".into(), PGP_PASSPHRASE),
+    ]
+}
+
+pub fn generate_openpgp() -> Result<OpenPgpFile> {
+    use crate::openpgp::{self, SigBuilder};
+    let keys = pgp_keys()?;
+    let mut key_vectors = Vec::new();
+    let mut signatures = Vec::new();
+    let mut certificates = Vec::new();
+    let data = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+author nutus <test@nutus.invalid> 1700000100 +0000
+committer nutus <test@nutus.invalid> 1700000100 +0000
+
+signed through the phone
+"
+    .to_vec();
+    for (name, alg, pkcs8, key) in &keys {
+        let i = crate::keyimport::inspect_pkcs8(pkcs8).map_err(|e| fail(name, e))?;
+        key_vectors.push(PgpKeyVector {
+            name: name.clone(),
+            alg: alg.as_str().into(),
+            spki: hex::encode(&i.public_key),
+            created: PGP_KEY_CREATED,
+            public_key_packet: hex::encode(key.packet()),
+            fingerprint: key.fingerprint_hex(),
+            pkcs8: hex::encode(pkcs8),
+        });
+        let user_id = format!("nutus {name} <{name}@nutus.invalid>");
+        let c = SigBuilder::certification(key, PGP_CERT_CREATED);
+        let digest = c.digest_user_id(key, &user_id).map_err(pgp_err(name))?;
+        let input =
+            openpgp::sign_input(alg.clone(), c.hash().name(), &digest).map_err(pgp_err(name))?;
+        let raw = pgp_test_sign(alg, pkcs8, &input)?;
+        if !openpgp::verify_raw(alg, &i.public_key, &input, &raw) {
+            return Err(fail(name, "certification does not verify"));
+        }
+        let sig = c.packet(&digest, &raw).map_err(pgp_err(name))?;
+        certificates.push(PgpCertVector {
+            key: name.clone(),
+            user_id: user_id.clone(),
+            created: PGP_CERT_CREATED,
+            digest: hex::encode(&digest),
+            raw: hex::encode(&raw),
+            armored: openpgp::armor(
+                openpgp::ARMOR_PUBLIC_KEY,
+                &openpgp::certificate(key, &user_id, &sig),
+            ),
+        });
+        let b = SigBuilder::binary(key, PGP_SIG_CREATED);
+        let digest = b.digest_document(&data).map_err(pgp_err(name))?;
+        let input =
+            openpgp::sign_input(alg.clone(), b.hash().name(), &digest).map_err(pgp_err(name))?;
+        let raw = pgp_test_sign(alg, pkcs8, &input)?;
+        if !openpgp::verify_raw(alg, &i.public_key, &input, &raw) {
+            return Err(fail(name, "signature does not verify"));
+        }
+        signatures.push(PgpSigVector {
+            key: name.clone(),
+            data: hex::encode(&data),
+            created: PGP_SIG_CREATED,
+            hash: b.hash().name().into(),
+            digest: hex::encode(&digest),
+            sign_input: hex::encode(&input),
+            raw: hex::encode(&raw),
+            armored: openpgp::armor(
+                openpgp::ARMOR_SIGNATURE,
+                &b.packet(&digest, &raw).map_err(pgp_err(name))?,
+            ),
+        });
+    }
+    let sign_input_errors = vec![
+        PgpSignInputError {
+            alg: "ecdsa-p256".into(),
+            hash: "sha512".into(),
+            digest: hex::encode([1u8; 64]),
+        },
+        PgpSignInputError {
+            alg: "ecdsa-p384".into(),
+            hash: "sha256".into(),
+            digest: hex::encode([1u8; 32]),
+        },
+        PgpSignInputError {
+            alg: "ed25519".into(),
+            hash: "sha256".into(),
+            digest: hex::encode([1u8; 31]),
+        },
+        PgpSignInputError {
+            alg: "rsa".into(),
+            hash: "sha1".into(),
+            digest: hex::encode([1u8; 20]),
+        },
+    ];
+    let secret_keys = pgp_secret_inputs()
+        .into_iter()
+        .map(|(n, a, p)| pgp_secret_vector(n, a, p))
+        .collect::<Result<_>>()?;
+    let secret_key_errors = pgp_secret_error_inputs()
+        .into_iter()
+        .map(|(n, a, p)| {
+            Ok(PgpSecretError {
+                name: n.into(),
+                error: pgp_secret_error(n, &a, p)?,
+                armored: a,
+                passphrase: p.into(),
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(OpenPgpFile {
+        format: 1,
+        description: "OpenPGP (DESIGN.md, OpenPGP signatures and certificate): v4 public keys                       made from phone keys, detached binary signatures and self-certifications                       (digest sent to the phone, what the phone signs, its raw signature, the                       armoured result), refused sign inputs, and secret keys exported by GnuPG                       turned into the PKCS#8 that ImportKey carries."
+            .into(),
+        keys: key_vectors,
+        signatures,
+        certificates,
+        sign_input_errors,
+        secret_keys,
+        secret_key_errors,
+    })
+}
+
+pub fn check_openpgp_json(json: &str) -> Result<usize> {
+    let n = "openpgp.json";
+    let file: OpenPgpFile = serde_json::from_str(json).map_err(|e| fail(n, e))?;
+    let want = generate_openpgp()?;
+    let mut checks = 0;
+    // Everything but the refused sign inputs is regenerated and compared.
+    let parts = |f: &OpenPgpFile| -> Result<Vec<Vec<Json>>> {
+        let v = |x: Json| match x {
+            Json::Array(a) => a,
+            _ => Vec::new(),
+        };
+        let j = |t: core::result::Result<Json, serde_json::Error>| t.map(v).map_err(|e| fail(n, e));
+        Ok(vec![
+            j(serde_json::to_value(&f.keys))?,
+            j(serde_json::to_value(&f.signatures))?,
+            j(serde_json::to_value(&f.certificates))?,
+            j(serde_json::to_value(&f.secret_keys))?,
+            j(serde_json::to_value(&f.secret_key_errors))?,
+        ])
+    };
+    for (got, want) in parts(&file)?.into_iter().zip(parts(&want)?) {
+        if got.len() != want.len() {
+            return Err(fail(n, "vector count"));
+        }
+        for (a, b) in got.iter().zip(&want) {
+            if a != b {
+                return Err(fail(
+                    n,
+                    format!(
+                        "vector differs: {}",
+                        a.get("name").or(a.get("key")).unwrap_or(&Json::Null)
+                    ),
+                ));
+            }
+            checks += 1;
+        }
+    }
+    for e in &file.sign_input_errors {
+        let alg = Alg::from_text(&e.alg);
+        if crate::openpgp::sign_input(alg, &e.hash, &unhex(n, "digest", &e.digest)?).is_ok() {
+            return Err(fail(n, "sign input accepted"));
+        }
+        checks += 1;
+    }
+    // Every signature also verifies against its parsed vector inputs.
+    for s in &file.signatures {
+        let input = crate::openpgp::sign_input(
+            Alg::from_text(
+                &file
+                    .keys
+                    .iter()
+                    .find(|k| k.name == s.key)
+                    .ok_or_else(|| fail(n, "key"))?
+                    .alg,
+            ),
+            &s.hash,
+            &unhex(n, "digest", &s.digest)?,
+        )
+        .map_err(pgp_err(n))?;
+        if hex::encode(input) != s.sign_input {
+            return Err(fail(n, "sign input"));
+        }
+        checks += 1;
+    }
+    Ok(checks)
+}
+
+// ---------------------------------------------------------------------------
 // BLE link layer
 
 /// `protocol/vectors/ble.json`.
@@ -3305,6 +3779,7 @@ pub fn generate_all() -> Result<Vec<(&'static str, String)>> {
         ("totp.json", pretty(&generate_totp()?)?),
         ("ssh.json", pretty(&generate_ssh()?)?),
         ("import.json", pretty(&generate_import()?)?),
+        ("openpgp.json", pretty(&generate_openpgp()?)?),
     ])
 }
 
@@ -3322,6 +3797,8 @@ pub fn check_file(name: &str, json: &str) -> Result<usize> {
         check_ssh_json(json)
     } else if name == "import.json" {
         check_import_json(json)
+    } else if name == "openpgp.json" {
+        check_openpgp_json(json)
     } else {
         check_handshake_json(json)
     }

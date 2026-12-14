@@ -4,6 +4,7 @@ package dev.nutus.core.ssh
 import dev.nutus.core.NutusException
 import dev.nutus.core.SshAuthCheck
 import dev.nutus.core.SshHost
+import dev.nutus.core.openpgpSignInput
 import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.link.toHex
 import dev.nutus.core.proto.Alg
@@ -130,8 +131,8 @@ class SshApproval(val trustAlways: Boolean, val authenticated: Any?)
 class GitView(
     val laptop: String,
     val key: SshKey,
-    /** Verified: the signature is valid only for this SSHSIG namespace. */
-    val namespace: String,
+    /** Verified: the signature is valid only for this SSHSIG namespace; null for OpenPGP (a bare digest). */
+    val namespace: String?,
     val hashAlg: String,
     /** Reported by the laptop (the signing client). */
     val reported: List<ContextField>,
@@ -206,6 +207,9 @@ class SshResponder(
         when {
             key.purpose == Purpose.GitSsh && req.payload.kind == PayloadKind.Sshsig ->
                 return git(laptop, key, req, via, reply, ::refuse)
+            key.purpose == Purpose.OpenPgp && req.payload.kind == PayloadKind.OpenPgp ->
+                return git(laptop, key, req, via, reply, ::refuse)
+            key.purpose == Purpose.OpenPgp -> return refuse(key.label, "this key only makes OpenPGP signatures")
             key.purpose == Purpose.SshAuth && req.payload.kind == PayloadKind.Ssh -> {}
             key.purpose == Purpose.GitSsh -> return refuse(key.label, "this key only signs Git objects")
             key.purpose == Purpose.SshAuth -> return refuse(key.label, "this key is not for Git signatures")
@@ -278,7 +282,10 @@ class SshResponder(
         }
     }
 
-    /** A Git signature: SSHSIG data for an allowed namespace (`protocol/ssh.md`). */
+    /**
+     * A Git signature: SSHSIG data for an allowed namespace (`protocol/ssh.md`),
+     * or for an `openpgp` key a bare digest of the hash the key type uses.
+     */
     private fun git(
         laptop: PairedLaptop,
         key: SshKey,
@@ -287,8 +294,16 @@ class SshResponder(
         reply: (SignResponse) -> Unit,
         refuse: (String, String) -> Unit,
     ) {
-        val check = try {
-            sshCheckSshsig(req.payload.data, key.spki, req.flags, listOf(sshsigNamespaceGit()))
+        val openpgp = key.purpose == Purpose.OpenPgp
+        // What the Keystore signs, the verified namespace (SSHSIG only) and the hash.
+        val (data, namespace, hashAlg) = try {
+            if (openpgp) {
+                val hash = req.payload.hashAlg ?: return refuse(key.label, "no digest algorithm")
+                Triple(openpgpSignInput(key.alg, hash, req.payload.data), null, hash)
+            } else {
+                val c = sshCheckSshsig(req.payload.data, key.spki, req.flags, listOf(sshsigNamespaceGit()))
+                Triple(req.payload.data, c.namespace, c.hashAlg)
+            }
         } catch (e: NutusException) {
             return refuse(key.label, e.message ?: "invalid request")
         }
@@ -304,15 +319,15 @@ class SshResponder(
             paused = paused(),
         )
         val event = { outcome: String, why: String? ->
-            record(SshEvent(now(), laptop.name, key.label, null, emptyList(), outcome, why, check.namespace))
+            record(SshEvent(now(), laptop.name, key.label, null, emptyList(), outcome, why, namespace ?: "openpgp"))
         }
         val ask = { why: String ->
-            val view = GitView(laptop.name, key, check.namespace, check.hashAlg, req.reported, why)
+            val view = GitView(laptop.name, key, namespace, hashAlg, req.reported, why)
             approver.askGit(view, signer.prepare(key, req.flags)) { ok, approval ->
                 when {
                     ok == true && approval != null -> {
                         synchronized(this) { gitApproved[slot] = now() }
-                        sign(key, req, approval.authenticated, reply, retry = null) { o, w -> event(o, w ?: why) }
+                        sign(key, req, approval.authenticated, reply, retry = null, data = data, raw = openpgp) { o, w -> event(o, w ?: why) }
                     }
                     ok == false -> {
                         reply(SignResponse.Failure(Failure(FailureStatus.Denied, "declined on the phone")))
@@ -326,7 +341,7 @@ class SshResponder(
             }
         }
         when (val d = gitPolicy(facts)) {
-            is Decision.Allow -> sign(key, req, null, reply, retry = { ask("the key needs your fingerprint or PIN") }) { o, w -> event(o, w) }
+            is Decision.Allow -> sign(key, req, null, reply, retry = { ask("the key needs your fingerprint or PIN") }, data = data, raw = openpgp) { o, w -> event(o, w) }
             is Decision.Ask -> ask(d.why)
             is Decision.Refuse -> refuse(key.label, d.why)
         }
@@ -339,13 +354,16 @@ class SshResponder(
         authenticated: Any?,
         reply: (SignResponse) -> Unit,
         retry: (() -> Unit)?,
+        data: ByteArray = req.payload.data,
+        /** OpenPGP: reply with the Keystore's signature as it is. */
+        raw: Boolean = false,
         event: (String, String?) -> Unit,
     ) {
         val outcome = if (authenticated != null) "approved" else if (retry == null) "approved" else "automatic"
-        when (val r = signer.sign(key, req.payload.data, req.flags, authenticated)) {
+        when (val r = signer.sign(key, data, req.flags, authenticated)) {
             is SignOutcome.Signed -> {
                 val sig = try {
-                    sshSignature(key.alg, r.raw, req.flags)
+                    if (raw) r.raw.copyOf() else sshSignature(key.alg, r.raw, req.flags)
                 } catch (e: NutusException) {
                     reply(SignResponse.Failure(Failure(FailureStatus.Error, e.message)))
                     event("error", e.message)

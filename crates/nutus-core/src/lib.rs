@@ -14,6 +14,7 @@ pub mod hybrid;
 pub mod keyimport;
 pub mod msg;
 pub mod ntfy;
+pub mod openpgp;
 pub mod policy;
 pub mod ssh;
 pub mod totp;

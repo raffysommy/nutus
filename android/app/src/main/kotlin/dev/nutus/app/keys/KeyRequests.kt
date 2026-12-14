@@ -37,8 +37,8 @@ class KeyRequests(
             record("import", laptop.name, req.label, "error", why)
             reply(ImportResult.Failure(Failure(FailureStatus.Error, why)))
         }
-        if (req.purpose != Purpose.SshAuth && req.purpose != Purpose.GitSsh) {
-            return fail("only ssh-auth and git-ssh keys can be imported")
+        if (req.purpose != Purpose.SshAuth && req.purpose != Purpose.GitSsh && req.purpose != Purpose.OpenPgp) {
+            return fail("only ssh-auth, git-ssh and openpgp keys can be imported")
         }
         val plan = try {
             keys.planImport(pkcs8, req.protection)

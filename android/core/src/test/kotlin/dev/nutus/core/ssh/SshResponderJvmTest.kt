@@ -205,6 +205,54 @@ class SshResponderJvmTest {
         assertEquals("refused", rig.events.single().outcome)
     }
 
+    /** An OpenPGP request: a bare digest for an `openpgp` key. */
+    private fun Rig.pgp(
+        digest: ByteArray = ByteArray(32) { 5 },
+        hash: String? = "sha256",
+        kind: PayloadKind = PayloadKind.OpenPgp,
+        purpose: Purpose = Purpose.OpenPgp,
+    ): SignResponse {
+        replies.clear()
+        val req = SignRequest(key.id, purpose, SignPayload(kind, digest, hash), 0u, emptyList(), listOf(ContextField("client", "nutus-gpg")))
+        responder.request(laptop, req, Via.BLE) { replies += it }
+        return replies.single()
+    }
+
+    @Test
+    fun openpgpSignsTheDigestAsItIs() {
+        val rig = Rig(key(Protection.AppPolicy, purpose = Purpose.OpenPgp))
+        val digest = ByteArray(32) { 5 }
+        val sig = (rig.pgp(digest) as SignResponse.Signature).signature
+        // The raw Keystore signature over the digest, not an SSH signature blob.
+        assertTrue(Signature.getInstance("SHA256withECDSA").run { initVerify(user.public); update(digest); verify(sig) })
+        assertTrue(rig.gitAsked.isEmpty())
+        assertEquals("openpgp", rig.events.single().namespace)
+        assertEquals("automatic", rig.events.single().outcome)
+    }
+
+    @Test
+    fun openpgpRefusals() {
+        fun denied(r: SignResponse) = assertEquals("$r", FailureStatus.Denied, (r as SignResponse.Failure).v1.status)
+        val rig = Rig(key(Protection.AppPolicy, purpose = Purpose.OpenPgp))
+        denied(rig.pgp(ByteArray(64), hash = "sha512"))
+        denied(rig.pgp(ByteArray(31)))
+        denied(rig.pgp(hash = null))
+        denied(rig.pgp(kind = PayloadKind.Sshsig))
+        denied(rig.git(sshsig(), purpose = Purpose.OpenPgp))
+        // Other keys never sign a bare digest.
+        denied(Rig(gitKey()).pgp(purpose = Purpose.GitSsh))
+        denied(Rig(gitKey()).pgp())
+        denied(Rig(key()).pgp(purpose = Purpose.SshAuth))
+    }
+
+    @Test
+    fun openpgpAskWithNoNamespace() {
+        val rig = Rig(key(Protection.PerUse, purpose = Purpose.OpenPgp))
+        assertTrue(rig.pgp() is SignResponse.Signature)
+        assertEquals(null, rig.gitAsked.single().namespace)
+        assertEquals("sha256", rig.gitAsked.single().hashAlg)
+    }
+
     private fun verifies(r: SignResponse, data: ByteArray) {
         assertTrue("$r", r is SignResponse.Signature)
         // The SSH signature's ECDSA values, checked against the user key.
