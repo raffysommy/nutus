@@ -10,3 +10,4 @@ extension/node_modules/
 extension/dist/
 __pycache__/
 .venv/
+/dist/
