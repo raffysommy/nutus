@@ -120,7 +120,13 @@ object UnlockTracker {
                 if (i.action == Intent.ACTION_USER_PRESENT) mark()
             }
         }
-        context.registerReceiver(r, IntentFilter(Intent.ACTION_USER_PRESENT), Context.RECEIVER_NOT_EXPORTED)
+        val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(r, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            // A protected system broadcast: only the system can send it.
+            context.registerReceiver(r, filter)
+        }
         if (!context.getSystemService(KeyguardManager::class.java).isDeviceLocked) mark()
         return r
     }

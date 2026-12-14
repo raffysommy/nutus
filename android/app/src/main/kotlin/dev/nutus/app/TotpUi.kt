@@ -26,7 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
@@ -62,10 +62,9 @@ class TotpDraft(
 
 @Composable
 fun TotpSection(s: UiState, onScan: () -> Unit, onManual: () -> Unit) {
-    val ctx = LocalContext.current
     var removing by remember { mutableStateOf<TotpAccount?>(null) }
-    Text(ctx.getString(R.string.totp_accounts), style = MaterialTheme.typography.titleMedium)
-    if (s.totpAccounts.isEmpty()) Text(ctx.getString(R.string.none))
+    Text(stringResource(R.string.totp_accounts), style = MaterialTheme.typography.titleMedium)
+    if (s.totpAccounts.isEmpty()) Text(stringResource(R.string.none))
     for (a in s.totpAccounts) {
         Card(Modifier.fillMaxWidth()) {
             Row(Modifier.padding(16.dp)) {
@@ -73,37 +72,37 @@ fun TotpSection(s: UiState, onScan: () -> Unit, onManual: () -> Unit) {
                     Text(a.label, style = MaterialTheme.typography.titleSmall)
                     for (o in a.origins) Text(o, style = MaterialTheme.typography.bodySmall)
                     Text(
-                        ctx.getString(R.string.totp_storage, storageName(a.storage)),
+                        stringResource(R.string.totp_storage, storageName(a.storage)),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                TextButton(onClick = { removing = a }) { Text(ctx.getString(R.string.remove)) }
+                TextButton(onClick = { removing = a }) { Text(stringResource(R.string.remove)) }
             }
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onScan, enabled = s.running) { Text(ctx.getString(R.string.totp_scan)) }
-        OutlinedButton(onClick = onManual, enabled = s.running) { Text(ctx.getString(R.string.totp_manual)) }
+        Button(onClick = onScan, enabled = s.running) { Text(stringResource(R.string.totp_scan)) }
+        OutlinedButton(onClick = onManual, enabled = s.running) { Text(stringResource(R.string.totp_manual)) }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(ctx.getString(R.string.paused))
-            Text(ctx.getString(R.string.paused_text), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.paused))
+            Text(stringResource(R.string.paused_text), style = MaterialTheme.typography.bodySmall)
         }
         Switch(checked = s.paused, onCheckedChange = { Nutus.service?.setPaused(it) }, enabled = s.running)
     }
     removing?.let { a ->
         AlertDialog(
             onDismissRequest = { removing = null },
-            title = { Text(ctx.getString(R.string.totp_remove_title, a.label)) },
-            text = { Text(ctx.getString(R.string.totp_remove_text)) },
+            title = { Text(stringResource(R.string.totp_remove_title, a.label)) },
+            text = { Text(stringResource(R.string.totp_remove_text)) },
             confirmButton = {
                 Button(onClick = { Nutus.service?.removeTotp(a.idHex); removing = null }) {
-                    Text(ctx.getString(R.string.remove))
+                    Text(stringResource(R.string.remove))
                 }
             },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text(ctx.getString(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
 }
@@ -111,7 +110,6 @@ fun TotpSection(s: UiState, onScan: () -> Unit, onManual: () -> Unit) {
 /** Confirms label and allowed sites, then imports the secret into the Keystore. */
 @Composable
 fun EnrolDialog(draft: TotpDraft, onDone: () -> Unit) {
-    val ctx = LocalContext.current
     var label by remember { mutableStateOf(draft.label) }
     var origins by remember { mutableStateOf(draft.suggested.joinToString("\n")) }
     var secretText by remember { mutableStateOf("") }
@@ -153,43 +151,43 @@ fun EnrolDialog(draft: TotpDraft, onDone: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = {},
-        title = { Text(ctx.getString(R.string.totp_new)) },
+        title = { Text(stringResource(R.string.totp_new)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(label, { label = it }, label = { Text(ctx.getString(R.string.totp_label)) })
+                OutlinedTextField(label, { label = it }, label = { Text(stringResource(R.string.totp_label)) })
                 if (manual) {
                     OutlinedTextField(
                         secretText,
                         { secretText = it },
-                        label = { Text(ctx.getString(R.string.totp_secret)) },
+                        label = { Text(stringResource(R.string.totp_secret)) },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
-                    OutlinedTextField(algText, { algText = it }, label = { Text(ctx.getString(R.string.totp_algorithm)) })
-                    OutlinedTextField(digitsText, { digitsText = it }, label = { Text(ctx.getString(R.string.totp_digits)) })
-                    OutlinedTextField(periodText, { periodText = it }, label = { Text(ctx.getString(R.string.totp_period)) })
+                    OutlinedTextField(algText, { algText = it }, label = { Text(stringResource(R.string.totp_algorithm)) })
+                    OutlinedTextField(digitsText, { digitsText = it }, label = { Text(stringResource(R.string.totp_digits)) })
+                    OutlinedTextField(periodText, { periodText = it }, label = { Text(stringResource(R.string.totp_period)) })
                 } else {
                     Text(
-                        ctx.getString(R.string.totp_params, algText, draft.digits, draft.period),
+                        stringResource(R.string.totp_params, algText, draft.digits, draft.period),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 OutlinedTextField(
                     origins,
                     { origins = it },
-                    label = { Text(ctx.getString(R.string.totp_origins)) },
-                    supportingText = { Text(ctx.getString(R.string.totp_origins_hint)) },
+                    label = { Text(stringResource(R.string.totp_origins)) },
+                    supportingText = { Text(stringResource(R.string.totp_origins_hint)) },
                     minLines = 2,
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
-        confirmButton = { Button(onClick = ::save) { Text(ctx.getString(R.string.save)) } },
+        confirmButton = { Button(onClick = ::save) { Text(stringResource(R.string.save)) } },
         dismissButton = {
             TextButton(onClick = {
                 draft.wipe()
                 onDone()
-            }) { Text(ctx.getString(R.string.cancel)) }
+            }) { Text(stringResource(R.string.cancel)) }
         },
     )
 }

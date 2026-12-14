@@ -49,7 +49,7 @@
     <string name="totp_secret">Secret key (base32)</string>
     <string name="totp_origins">Sites allowed to receive codes, one per line</string>
     <string name="totp_origins_hint">For Microsoft Entra ID: https://login.microsoftonline.com</string>
-    <string name="totp_params">Algorithm %1$s, %2$d digits, every %3$d s</string>
+    <string name="totp_params">Algorithm: %1$s · length: %2$d · period (s): %3$d</string>
     <string name="totp_digits">Digits</string>
     <string name="totp_period">Period (seconds)</string>
     <string name="totp_algorithm">Algorithm (SHA1, SHA256, SHA512)</string>
