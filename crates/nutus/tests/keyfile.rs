@@ -165,3 +165,48 @@ fn small_rsa_is_refused() {
     let e = keyfile::parse(&text, || unreachable!()).unwrap_err();
     assert!(matches!(e, KeyFileError::Import(_)), "{e}");
 }
+
+/// SEC1 keys with explicit curve parameters (as LibreSSL can write them):
+/// accepted for P-256 and P-384 when the public key matches, refused for
+/// other curves of the same size.
+#[test]
+fn sec1_with_explicit_parameters() {
+    let d = tempfile::tempdir().unwrap();
+    let explicit = |curve: &str| -> Option<Vec<u8>> {
+        let out = Command::new("openssl")
+            .args([
+                "ecparam",
+                "-name",
+                curve,
+                "-param_enc",
+                "explicit",
+                "-genkey",
+                "-noout",
+            ])
+            .current_dir(d.path())
+            .output()
+            .ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+    let Some(p256) = explicit("prime256v1") else {
+        eprintln!("no openssl: skipping");
+        return;
+    };
+    assert!(String::from_utf8_lossy(&p256).contains("BEGIN EC PRIVATE KEY"));
+    let no_pass =
+        || -> Result<Zeroizing<String>, KeyFileError> { panic!("asked for a passphrase") };
+    assert_eq!(
+        keyfile::parse(&p256, no_pass).unwrap().alg().as_str(),
+        "ecdsa-p256"
+    );
+    let p384 = explicit("secp384r1").unwrap();
+    assert_eq!(
+        keyfile::parse(&p384, no_pass).unwrap().alg().as_str(),
+        "ecdsa-p384"
+    );
+    let k1 = explicit("secp256k1").unwrap();
+    assert!(matches!(
+        keyfile::parse(&k1, no_pass),
+        Err(KeyFileError::Unsupported(_))
+    ));
+}

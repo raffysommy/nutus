@@ -126,9 +126,75 @@ fn sec1(der: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyFileError> {
     if let Ok(k) = p521::SecretKey::from_sec1_der(der) {
         return doc(k.to_pkcs8_der());
     }
-    Err(KeyFileError::Unsupported(
-        "EC curve (P-256, P-384 and P-521 only)".into(),
-    ))
+    sec1_explicit(der)
+        .ok_or_else(|| KeyFileError::Unsupported("EC curve (P-256, P-384 and P-521 only)".into()))
+}
+
+/// SEC1 with the curve given as explicit parameters (LibreSSL, as on macOS,
+/// can write these): the curve follows from the private scalar's length, and
+/// the key is accepted only when the public key it carries matches the one
+/// derived on that curve.
+fn sec1_explicit(der: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    use p256::pkcs8::EncodePublicKey;
+    fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+        let tag = *b.first()?;
+        let first = *b.get(1)? as usize;
+        let (len, start) = if first < 0x80 {
+            (first, 2)
+        } else {
+            let n = first & 0x7f;
+            if n == 0 || n > 2 {
+                return None;
+            }
+            let len = b
+                .get(2..2 + n)?
+                .iter()
+                .fold(0usize, |a, &x| (a << 8) | x as usize);
+            (len, 2 + n)
+        };
+        let body = b.get(start..start + len)?;
+        Some((tag, body, &b[start + len..]))
+    }
+    let (0x30, seq, _) = tlv(der)? else {
+        return None;
+    };
+    let (0x02, [1], rest) = tlv(seq)? else {
+        return None;
+    };
+    let (0x04, scalar, mut rest) = tlv(rest)? else {
+        return None;
+    };
+    let mut public = None;
+    while !rest.is_empty() {
+        let (tag, body, next) = tlv(rest)?;
+        if tag == 0xa1 {
+            let (0x03, bits, _) = tlv(body)? else {
+                return None;
+            };
+            public = Some(bits.get(1..)?);
+        }
+        rest = next;
+    }
+    let public = public?;
+    // The SPKI ends with the uncompressed point: compare that.
+    let matches = |spki: Result<p256::pkcs8::Document, p256::pkcs8::spki::Error>| {
+        spki.is_ok_and(|d| public.first() == Some(&4) && d.as_bytes().ends_with(public))
+    };
+    match scalar.len() {
+        32 => {
+            let k = p256::SecretKey::from_slice(scalar).ok()?;
+            matches(k.public_key().to_public_key_der()).then(|| doc(k.to_pkcs8_der()).ok())?
+        }
+        48 => {
+            let k = p384::SecretKey::from_slice(scalar).ok()?;
+            matches(k.public_key().to_public_key_der()).then(|| doc(k.to_pkcs8_der()).ok())?
+        }
+        66 => {
+            let k = p521::SecretKey::from_slice(scalar).ok()?;
+            matches(k.public_key().to_public_key_der()).then(|| doc(k.to_pkcs8_der()).ok())?
+        }
+        _ => None,
+    }
 }
 
 fn openssh(
