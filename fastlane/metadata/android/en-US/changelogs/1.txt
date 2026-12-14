@@ -1,0 +1,1 @@
+First release: SSH agent, Git SSH and OpenPGP signing, TOTP autofill, key import, ntfy fallback.

@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Build recipe for fdroiddata (metadata/dev.nutus.app.yml), a draft: check
+# it with `fdroid build -v dev.nutus.app` before submitting, and fill in
+# AllowedAPKSigningKeys with the release key. Store texts and the icon come
+# from fastlane/metadata/android in this repository.
+Categories:
+  - Security
+  - Development
+License: GPL-3.0-or-later
+SourceCode: https://github.com/raffysommy/nutus
+IssueTracker: https://github.com/raffysommy/nutus/issues
+
+AutoName: nutus
+
+RepoType: git
+Repo: https://github.com/raffysommy/nutus.git
+# The APK is reproducible (scripts/reproducible-build.sh): F-Droid ships the
+# developer's signed APK once its own build matches it.
+Binaries: https://github.com/raffysommy/nutus/releases/download/v%v/nutus.apk
+
+Builds:
+  - versionName: 0.0.1
+    versionCode: 1
+    commit: v0.0.1
+    subdir: android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y python3
+    gradle:
+      - release
+    prebuild:
+      # The toolchain itself is pinned by rust-toolchain.toml.
+      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+      - source $HOME/.cargo/env
+      - cd ../.. && (rustup show active-toolchain || rustup toolchain install)
+      - cargo install --locked cargo-ndk@4.1.2
+    build:
+      - source $HOME/.cargo/env
+      - export RUSTFLAGS="--remap-path-prefix=$(cd ../.. && pwd -P)=/nutus --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME=/home"
+      - export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+    ndk: 30.0.16248370
+
+AllowedAPKSigningKeys: TODO-release-signing-certificate-sha256
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9.]+$
+CurrentVersion: 0.0.1
+CurrentVersionCode: 1

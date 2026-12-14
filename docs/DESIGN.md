@@ -384,7 +384,7 @@ nutus/
 - **Git:** sign commits and tags in both formats; check with `git verify-commit` and `gpg --verify`; manual check of the Verified badge on a GitHub test repository.
 - **Android instrumented tests** on a real device with StrongBox: key generation per purpose and level, refusal across purposes, import per key type, wrapped Ed25519 fallback.
 - **Fuzzing:** cargo-fuzz on CBOR decoding, BLE reassembly and SSHSIG parsing.
-- **Reproducible builds:** pinned toolchains, Gradle reproducible archive settings, a CI job that builds twice and compares hashes.
+- **Reproducible builds:** pinned toolchains, Gradle reproducible archive settings, a CI job that builds twice and compares hashes. `scripts/reproducible-build.sh` builds the laptop binary and the unsigned APK with local paths remapped and `SOURCE_DATE_EPOCH` from the commit; F-Droid ships the developer-signed APK when its own build matches (`docs/reproducible-builds.md`).
 
 ## Implementation phases
 
