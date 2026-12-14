@@ -91,7 +91,7 @@ pub fn parse(
                 pem_rfc7468::decode_vec(pem.as_bytes()).map_err(|_| KeyFileError::Format)?;
             let der = Zeroizing::new(der);
             let pkcs8 = match label {
-                "PRIVATE KEY" => Zeroizing::new(der.to_vec()),
+                "PRIVATE KEY" => pkcs8(&der)?,
                 "RSA PRIVATE KEY" => doc(rsa::PrivateKey::from_pkcs1_der(&der)
                     .map_err(|_| KeyFileError::Format)?
                     .to_pkcs8_der())?,
@@ -113,6 +113,23 @@ pub fn parse(
 fn doc(r: Result<SecretDocument, p256::pkcs8::Error>) -> Result<Zeroizing<Vec<u8>>, KeyFileError> {
     r.map(|d| Zeroizing::new(d.as_bytes().to_vec()))
         .map_err(|_| KeyFileError::Format)
+}
+
+/// PKCS#8 as it is, or for an EC key whose curve is given as explicit
+/// parameters (LibreSSL), rebuilt from the SEC1 key inside.
+fn pkcs8(der: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyFileError> {
+    use p256::pkcs8::PrivateKeyInfoRef;
+    use p256::pkcs8::der::Decode;
+    const OID_EC: p256::pkcs8::ObjectIdentifier =
+        p256::pkcs8::ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+    if nutus_core::keyimport::inspect_pkcs8(der).is_ok() {
+        return Ok(Zeroizing::new(der.to_vec()));
+    }
+    match PrivateKeyInfoRef::from_der(der) {
+        Ok(info) if info.algorithm.oid == OID_EC => sec1(info.private_key.as_bytes()),
+        // Let the import report what is wrong with it.
+        _ => Ok(Zeroizing::new(der.to_vec())),
+    }
 }
 
 /// SEC1 `ECPrivateKey`: the curve is in its parameters; each decoder checks it.

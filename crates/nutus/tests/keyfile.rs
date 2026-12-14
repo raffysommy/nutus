@@ -204,7 +204,25 @@ fn sec1_with_explicit_parameters() {
         keyfile::parse(&p384, no_pass).unwrap().alg().as_str(),
         "ecdsa-p384"
     );
+    // The same inside PKCS#8 (`ssh-keygen -m PKCS8` with LibreSSL).
+    let topk8 = |pem: &[u8]| -> Vec<u8> {
+        let mut c = Command::new("openssl")
+            .args(["pkcs8", "-topk8", "-nocrypt"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut c.stdin.take().unwrap(), pem).unwrap();
+        c.wait_with_output().unwrap().stdout
+    };
+    let p384_pkcs8 = topk8(&p384);
+    assert!(String::from_utf8_lossy(&p384_pkcs8).contains("BEGIN PRIVATE KEY"));
+    assert_eq!(
+        keyfile::parse(&p384_pkcs8, no_pass).unwrap().alg().as_str(),
+        "ecdsa-p384"
+    );
     let k1 = explicit("secp256k1").unwrap();
+    assert!(keyfile::parse(&topk8(&k1), no_pass).is_err());
     assert!(matches!(
         keyfile::parse(&k1, no_pass),
         Err(KeyFileError::Unsupported(_))
