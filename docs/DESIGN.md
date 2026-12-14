@@ -253,9 +253,12 @@ Both signature formats are supported with separate keys: SSH signatures come alm
 git config --global gpg.format ssh
 git config --global user.signingkey "key::ecdsa-sha2-nistp256 AAAA…"
 git config --global gpg.ssh.allowedSignersFile ~/.config/nutus/allowed_signers
+git config --global gpg.ssh.program ~/.local/share/nutus/nutus-ssh-keygen
 git config --global commit.gpgsign true
 git config --global tag.gpgsign true
 ```
+
+`nutus-ssh-keygen` is a link to the `nutus` binary that runs `ssh-keygen` with `SSH_AUTH_SOCK` set to the nutus agent, so signing works whichever agent the shell uses for SSH. `--local` writes the settings for the current repository only; `--dry-run` prints them. The agent lists `git-ssh` keys too, because `ssh-keygen -Y sign` checks that the agent holds the key.
 
 Git runs `ssh-keygen -Y sign`, which asks the agent to sign an SSHSIG blob: magic, namespace `git`, hash algorithm, hash of the commit. The phone parses the blob and checks the namespace itself.
 

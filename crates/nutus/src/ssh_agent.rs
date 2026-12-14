@@ -66,7 +66,9 @@ impl KeyCache {
         }
     }
 
-    fn get(&self) -> Vec<KeyInfo> {
+    /// The cached keys.
+    #[must_use]
+    pub fn get(&self) -> Vec<KeyInfo> {
         self.keys.lock().map(|k| k.clone()).unwrap_or_default()
     }
 
@@ -92,9 +94,18 @@ struct AgentKey {
     key: ssh_key::public::KeyData,
 }
 
+/// Keys the agent serves: SSH logins and Git signing.
+fn agent_purpose(k: &KeyInfo) -> bool {
+    matches!(k.purpose, Purpose::SshAuth | Purpose::GitSsh)
+}
+
 fn agent_keys(keys: &[KeyInfo]) -> Vec<AgentKey> {
     keys.iter()
-        .filter(|k| k.purpose == Purpose::SshAuth && !k.retiring)
+        // Git signing keys too: `ssh-keygen -Y sign` checks that the agent
+        // lists the key. SSH clients may offer them to servers, which only
+        // ask for a signature for keys they accept (GitHub accepts a
+        // signing key only for signatures).
+        .filter(|k| agent_purpose(k) && !k.retiring)
         .filter_map(|k| {
             let key = ssh::key_from_spki(k.public_key.as_deref()?).ok()?;
             Some(AgentKey {
@@ -226,16 +237,11 @@ async fn handle(ctx: &Ctx, conn: &mut Conn, msg: &[u8]) -> Vec<u8> {
 /// Current keys: from the phone when it answers quickly, else the cache.
 async fn keys(ctx: &Ctx) -> Vec<AgentKey> {
     if ctx.status.borrow().connected {
-        let list = Message::ListKeys(ListKeys {
-            purpose: Some(Purpose::SshAuth),
-        });
+        // All keys: the agent serves SSH and Git signing keys.
+        let list = Message::ListKeys(ListKeys { purpose: None });
         match ask(&ctx.commands, list, LIST_LIMIT).await {
             Ok(Message::Keys(k)) => {
-                let keys: Vec<_> = k
-                    .keys
-                    .into_iter()
-                    .filter(|k| k.purpose == Purpose::SshAuth)
-                    .collect();
+                let keys: Vec<_> = k.keys.into_iter().filter(agent_purpose).collect();
                 ctx.cache.set(keys);
             }
             Ok(other) => tracing::debug!("unexpected response type {}", other.type_id()),
@@ -251,7 +257,7 @@ async fn identities(ctx: &Ctx) -> Vec<u8> {
     out.extend_from_slice(&u32::try_from(keys.len()).unwrap_or(0).to_be_bytes());
     for k in &keys {
         ssh::put_string(&mut out, &k.blob);
-        ssh::put_string(&mut out, format!("{} (nutus)", k.info.label).as_bytes());
+        ssh::put_string(&mut out, comment(&k.info).as_bytes());
     }
     out
 }
@@ -265,9 +271,6 @@ async fn sign(ctx: &Ctx, conn: &Conn, body: &[u8]) -> Result<Vec<u8>, String> {
     if conn.tainted {
         return Err("a host binding on this connection did not verify".into());
     }
-    if data.starts_with(ssh::SSHSIG_MAGIC) {
-        return Err("SSHSIG signing is not available yet".into());
-    }
     // The cache suffices: the phone checks the key id and purpose anyway.
     let mut cached = agent_keys(&ctx.cache.get());
     if !cached.iter().any(|k| k.blob == blob) {
@@ -277,20 +280,32 @@ async fn sign(ctx: &Ctx, conn: &Conn, body: &[u8]) -> Result<Vec<u8>, String> {
         .into_iter()
         .find(|k| k.blob == blob)
         .ok_or("not a key of the phone")?;
-    // Check locally what the phone will check, for a clear error here.
-    let check = ssh::check_auth(data, &key.blob, flags, &conn.binds).map_err(|e| e.to_string())?;
-    match &check.destination {
-        Some(h) => tracing::info!(
+    let sshsig = data.starts_with(ssh::SSHSIG_MAGIC);
+    // One purpose per key: SSHSIG data only for Git keys, logins only for
+    // SSH keys. The phone refuses the other combinations too.
+    match (sshsig, &key.info.purpose) {
+        (true, Purpose::GitSsh) | (false, Purpose::SshAuth) => {}
+        (true, _) => return Err(format!("{} is not a Git signing key", key.info.label)),
+        (false, _) => {
+            return Err(format!(
+                "{} is a Git signing key, not for logins",
+                key.info.label
+            ));
+        }
+    }
+    if sshsig {
+        // Check locally what the phone will check, for a clear error here.
+        let c = ssh::check_sshsig(data, &key.blob, flags, &[ssh::NAMESPACE_GIT.to_owned()])
+            .map_err(|e| e.to_string())?;
+        tracing::info!(
             key = key.info.label,
-            host = h.fingerprint,
-            hops = check.hops.len(),
+            namespace = c.namespace,
             "asking the phone to sign"
-        ),
-        None => tracing::info!(
-            key = key.info.label,
-            hops = check.hops.len(),
-            "asking the phone to sign (destination unknown)"
-        ),
+        );
+    } else {
+        let check =
+            ssh::check_auth(data, &key.blob, flags, &conn.binds).map_err(|e| e.to_string())?;
+        log_auth(&key, &check);
     }
     if !ctx.status.borrow().connected {
         return Err(format!("phone not connected (key {})", key.info.label));
@@ -307,16 +322,59 @@ async fn sign(ctx: &Ctx, conn: &Conn, body: &[u8]) -> Result<Vec<u8>, String> {
         .unwrap_or_default();
     let req = SignRequest {
         key_id: key.info.key_id.clone(),
-        purpose: Purpose::SshAuth,
+        purpose: key.info.purpose.clone(),
         payload: SignPayload {
-            kind: PayloadKind::Ssh,
+            kind: if sshsig {
+                PayloadKind::Sshsig
+            } else {
+                PayloadKind::Ssh
+            },
             data: data.to_vec(),
             hash_alg: None,
         },
         flags,
-        session_binds: conn.binds.clone(),
+        session_binds: if sshsig {
+            Vec::new()
+        } else {
+            conn.binds.clone()
+        },
         reported,
     };
+    finish(ctx, &key, data, req).await
+}
+
+/// What the agent calls a key: its label, marked for Git keys.
+fn comment(k: &KeyInfo) -> String {
+    if k.purpose == Purpose::GitSsh {
+        format!("{} (nutus, git signing)", k.label)
+    } else {
+        format!("{} (nutus)", k.label)
+    }
+}
+
+fn log_auth(key: &AgentKey, check: &ssh::AuthCheck) {
+    match &check.destination {
+        Some(h) => tracing::info!(
+            key = key.info.label,
+            host = h.fingerprint,
+            hops = check.hops.len(),
+            "asking the phone to sign"
+        ),
+        None => tracing::info!(
+            key = key.info.label,
+            hops = check.hops.len(),
+            "asking the phone to sign (destination unknown)"
+        ),
+    }
+}
+
+/// Sends the request and verifies the phone's signature over `data`.
+async fn finish(
+    ctx: &Ctx,
+    key: &AgentKey,
+    data: &[u8],
+    req: SignRequest,
+) -> Result<Vec<u8>, String> {
     match ask(&ctx.commands, Message::SignRequest(req), SIGN_LIMIT).await? {
         Message::SignResponse(SignResponse::Signature { signature }) => {
             ssh::verify(&key.key, data, &signature)
@@ -380,16 +438,9 @@ pub async fn refresh_on_connect(
 ) {
     loop {
         if status.borrow_and_update().connected {
-            let list = Message::ListKeys(ListKeys {
-                purpose: Some(Purpose::SshAuth),
-            });
+            let list = Message::ListKeys(ListKeys { purpose: None });
             if let Ok(Message::Keys(k)) = ask(&commands, list, REQUEST_LIMIT).await {
-                cache.set(
-                    k.keys
-                        .into_iter()
-                        .filter(|k| k.purpose == Purpose::SshAuth)
-                        .collect(),
-                );
+                cache.set(k.keys.into_iter().filter(agent_purpose).collect());
             }
         }
         if status.changed().await.is_err() {

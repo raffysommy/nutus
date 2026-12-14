@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 use crate::ble;
 use crate::hybrid::kem::{self, ENCAPS_RAND_LEN, SEED_LEN};
@@ -1974,6 +1974,36 @@ pub struct SshFile {
     pub signatures: Vec<SshSignatureVector>,
     pub session_binds: Vec<SshBindVector>,
     pub auth: Vec<SshAuthVector>,
+    pub sshsig: Vec<SshsigVector>,
+}
+
+/// An `sshsig` sign request's data checked for a key: the verified namespace
+/// and hash algorithm, or the error code.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshsigVector {
+    pub name: String,
+    pub data: String,
+    pub key: String,
+    pub flags: u32,
+    /// Namespaces the key allows.
+    pub namespaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash_alg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// SSHSIG signed data (`PROTOCOL.sshsig`).
+fn sshsig_data(namespace: &[u8], reserved: &[u8], hash_alg: &[u8], hash: &[u8]) -> Vec<u8> {
+    use crate::ssh::put_string;
+    let mut d = b"SSHSIG".to_vec();
+    put_string(&mut d, namespace);
+    put_string(&mut d, reserved);
+    put_string(&mut d, hash_alg);
+    put_string(&mut d, hash);
+    d
 }
 
 /// A SubjectPublicKeyInfo (what the phone's `KeyInfo` carries) and its SSH
@@ -2574,13 +2604,131 @@ pub fn generate_ssh() -> Result<SshFile> {
             }
         })
         .collect();
+    // SSHSIG: the hash of "commit" with SHA-512 (ssh-keygen's default) and
+    // SHA-256.
+    let h512 = Sha512::digest(b"commit").to_vec();
+    let h256 = Sha256::digest(b"commit").to_vec();
+    let git = |hash_alg: &[u8], hash: &[u8]| sshsig_data(b"git", b"", hash_alg, hash);
+    let git_only = vec![ssh::NAMESPACE_GIT.to_owned()];
+    type SigCase<'a> = (&'a str, Vec<u8>, &'a [u8], u32, Vec<String>);
+    let sig_cases: Vec<SigCase> = vec![
+        (
+            "git-sha512",
+            git(b"sha512", &h512),
+            &p2_blob,
+            0,
+            git_only.clone(),
+        ),
+        (
+            "git-sha256",
+            git(b"sha256", &h256),
+            &ed_blob,
+            0,
+            git_only.clone(),
+        ),
+        (
+            "git-rsa-sha2-512",
+            git(b"sha512", &h512),
+            &rs_blob,
+            4,
+            git_only.clone(),
+        ),
+        (
+            "rsa-no-sha2-flag",
+            git(b"sha512", &h512),
+            &rs_blob,
+            0,
+            git_only.clone(),
+        ),
+        (
+            "ecdsa-with-rsa-flag",
+            git(b"sha512", &h512),
+            &p2_blob,
+            4,
+            git_only.clone(),
+        ),
+        (
+            "file-namespace",
+            sshsig_data(b"file", b"", b"sha512", &h512),
+            &p2_blob,
+            0,
+            git_only.clone(),
+        ),
+        (
+            "file-namespace-allowed",
+            sshsig_data(b"file", b"", b"sha512", &h512),
+            &p2_blob,
+            0,
+            vec!["git".into(), "file".into()],
+        ),
+        (
+            "empty-namespace",
+            sshsig_data(b"", b"", b"sha512", &h512),
+            &p2_blob,
+            0,
+            git_only.clone(),
+        ),
+        (
+            "reserved-not-empty",
+            sshsig_data(b"git", b"x", b"sha512", &h512),
+            &p2_blob,
+            0,
+            git_only.clone(),
+        ),
+        (
+            "unknown-hash",
+            git(b"sha1", &h256[..20]),
+            &p2_blob,
+            0,
+            git_only.clone(),
+        ),
+        (
+            "short-hash",
+            git(b"sha512", &h256),
+            &p2_blob,
+            0,
+            git_only.clone(),
+        ),
+        (
+            "trailing-data",
+            [git(b"sha512", &h512), vec![0]].concat(),
+            &p2_blob,
+            0,
+            git_only.clone(),
+        ),
+        ("userauth", data(&sb), &p2_blob, 0, git_only.clone()),
+        (
+            "magic-only",
+            b"SSHSIG".to_vec(),
+            &p2_blob,
+            0,
+            git_only.clone(),
+        ),
+    ];
+    let sshsig = sig_cases
+        .into_iter()
+        .map(|(name, data, key, flags, namespaces)| {
+            let (r, error) = ssh_err(ssh::check_sshsig(&data, key, flags, &namespaces));
+            SshsigVector {
+                name: name.into(),
+                data: hex::encode(&data),
+                key: hex::encode(key),
+                flags,
+                namespaces,
+                namespace: r.as_ref().map(|c| c.namespace.clone()),
+                hash_alg: r.map(|c| c.hash_alg),
+                error,
+            }
+        })
+        .collect();
     Ok(SshFile {
         format: FORMAT_VERSION,
-        description: "SSH: SubjectPublicKeyInfo to SSH keys and fingerprints, Keystore signatures to SSH signatures, session-bind host signatures, user-authentication checks with session bindings (protocol/ssh.md)".into(),
+        description: "SSH: SubjectPublicKeyInfo to SSH keys and fingerprints, Keystore signatures to SSH signatures, session-bind host signatures, user-authentication checks with session bindings, SSHSIG checks (protocol/ssh.md)".into(),
         keys,
         signatures,
         session_binds,
         auth,
+        sshsig,
     })
 }
 
@@ -2642,6 +2790,21 @@ pub fn check_ssh_json(json: &str) -> Result<usize> {
         let (r, e) = ssh_err(ssh::check_auth(&data, &key, v.flags, &v.binds));
         if (r.map(auth_result), e) != (v.result.clone(), v.error.clone()) {
             return Err(fail(name, "auth check differs"));
+        }
+        checks += 1;
+    }
+    for v in &file.sshsig {
+        let name = v.name.as_str();
+        let data = unhex(name, "data", &v.data)?;
+        let key = unhex(name, "key", &v.key)?;
+        let (r, e) = ssh_err(ssh::check_sshsig(&data, &key, v.flags, &v.namespaces));
+        let got = (
+            r.as_ref().map(|c| c.namespace.clone()),
+            r.map(|c| c.hash_alg),
+            e,
+        );
+        if got != (v.namespace.clone(), v.hash_alg.clone(), v.error.clone()) {
+            return Err(fail(name, "sshsig check differs"));
         }
         checks += 1;
     }

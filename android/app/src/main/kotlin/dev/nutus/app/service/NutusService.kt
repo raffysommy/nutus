@@ -225,9 +225,9 @@ class NutusService : Service() {
         Nutus.update { it.copy(totpAccounts = totp.all) }
     }
 
-    fun generateKey(label: String, alg: Alg, protection: Protection) = worker.execute {
+    fun generateKey(label: String, purpose: Purpose, alg: Alg, protection: Protection) = worker.execute {
         try {
-            signKeys.generate(label, Purpose.SshAuth, alg, protection)
+            signKeys.generate(label, purpose, alg, protection)
             Nutus.update { it.copy(sshKeys = signKeys.all, error = null, notice = "Created $label") }
         } catch (e: Exception) {
             Log.w(TAG, "key generation failed", e)

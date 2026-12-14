@@ -51,23 +51,37 @@ pub async fn find<T>(
 ) -> Result<(Peripheral, T, Scan), TransportError> {
     let service = uuid(ble::SERVICE_UUID);
     let mut events = adapter.events().await.map_err(io)?;
-    let scan = Scan::start(adapter).await?;
-    let found = async {
-        while let Some(ev) = events.next().await {
-            let (id, data) = match ev {
-                CentralEvent::ServiceDataAdvertisement { id, service_data } => (id, service_data),
-                _ => continue,
-            };
-            let Some(tag) = data.get(&service) else {
-                continue;
-            };
-            if let Some(t) = pick(tag) {
-                return Ok((id, t));
+    let mut scan = Scan::start(adapter).await?;
+    let found = loop {
+        let next = async {
+            while let Some(ev) = events.next().await {
+                let (id, data) = match ev {
+                    CentralEvent::ServiceDataAdvertisement { id, service_data } => {
+                        (id, service_data)
+                    }
+                    _ => continue,
+                };
+                let Some(tag) = data.get(&service) else {
+                    continue;
+                };
+                if let Some(t) = pick(tag) {
+                    return Ok((id, t));
+                }
+            }
+            Err(TransportError::Closed)
+        };
+        // A long discovery can go silent: after a suspend, BlueZ 5.72 still
+        // reported Discovering while no advertisement arrived for hours. A
+        // fresh discovery session restarts the controller's scan.
+        match tokio::time::timeout(RESCAN_AFTER, next).await {
+            Ok(r) => break r,
+            Err(_) => {
+                tracing::debug!("no phone seen; restarting the scan");
+                scan.stop(adapter).await;
+                scan = Scan::start(adapter).await?;
             }
         }
-        Err(TransportError::Closed)
-    }
-    .await;
+    };
     let (id, t) = match found {
         Ok(f) => f,
         Err(e) => {
@@ -151,6 +165,8 @@ impl std::fmt::Debug for BleLink {
 
 /// Limit for connecting and discovering services.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// [`find`] restarts its scan when no phone matched for this long.
+const RESCAN_AFTER: Duration = Duration::from_secs(60);
 
 /// How long to wait for the phone to announce its service with Service
 /// Changed when the cached database lacks it.

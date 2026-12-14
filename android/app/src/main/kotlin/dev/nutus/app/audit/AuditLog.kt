@@ -55,7 +55,7 @@ class AuditLog(private val context: Context) {
         append(
             JSONObject()
                 .put("time", e.time)
-                .put("op", "ssh")
+                .put("op", if (e.namespace != null) "git" else "ssh")
                 .put("laptop", e.laptop)
                 .put("key", e.key)
                 .put("outcome", e.outcome)
@@ -63,6 +63,7 @@ class AuditLog(private val context: Context) {
                     e.host?.let { put("host", it) }
                     if (e.hops.isNotEmpty()) put("hops", JSONArray(e.hops))
                     e.reason?.let { put("reason", it) }
+                    e.namespace?.let { put("namespace", it) }
                 },
         )
         if (e.outcome == "automatic" || e.outcome == "approved") {
@@ -70,8 +71,15 @@ class AuditLog(private val context: Context) {
                 NOTIFICATION_ID,
                 Notification.Builder(context, CHANNEL)
                     .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-                    .setContentTitle(context.getString(R.string.ssh_signed_title, e.key))
-                    .setContentText(context.getString(R.string.ssh_signed_text, e.laptop, e.host ?: context.getString(R.string.unknown_host_short)))
+                    .apply {
+                        if (e.namespace != null) {
+                            setContentTitle(context.getString(R.string.git_signed_title, e.key))
+                            setContentText(context.getString(R.string.git_signed_text, e.laptop))
+                        } else {
+                            setContentTitle(context.getString(R.string.ssh_signed_title, e.key))
+                            setContentText(context.getString(R.string.ssh_signed_text, e.laptop, e.host ?: context.getString(R.string.unknown_host_short)))
+                        }
+                    }
                     .setAutoCancel(true)
                     .build(),
             )
