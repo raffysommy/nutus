@@ -129,7 +129,8 @@ A loopback implementation exists for tests. Every request carries the transport 
 - **GATT:** one service with an `rx` characteristic (write without response, laptop → phone) and a `tx` characteristic (notify, phone → laptop). Request MTU 517.
 - **Framing:** each Noise message is split into fragments with a 1-byte flags field (first, last) and a 2-byte sequence number; reassembly limit 64 KB.
 - **OS bonding:** required, with LE Secure Connections and numeric comparison at pairing time. It adds link-layer encryption and lets the phone accept GATT connections only from bonded laptops; security still does not depend on it.
-- **Android lifecycle:** a foreground service of type `connectedDevice` with a persistent low-priority notification. Permissions: `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`, `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`. Restart on boot (`RECEIVE_BOOT_COMPLETED`). Ask the user to exempt the app from battery optimisation.
+- **Android lifecycle:** a foreground service of type `connectedDevice` with a persistent notification on its own `status` channel (minimum importance, which Android raises to low for a foreground service). The app offers to turn that channel off: the service runs on regardless, and Android 13+ lists it in the task manager instead. Permissions: `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`, `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`. Restart on boot (`RECEIVE_BOOT_COMPLETED`). Ask the user to exempt the app from battery optimisation.
+- **Advertising interval (battery):** about 100 ms while pairing; 1 s while every paired laptop is connected or when no laptop has been connected for 10 minutes; 250 ms otherwise. The choice is made at connection changes and at each 15-minute tag rotation, so it costs no extra wakeups. Advertising never stops while a laptop is paired: the laptop's Bluetooth stack can keep a link up after its daemon exits, and the daemon finds the phone again only by its advertisement.
 - **Laptop:** reconnect with backoff (1 s up to 30 s), keep the session open while connected, and send `Ping` every 30 s.
 
 ### ntfy (fallback over the internet)
@@ -197,9 +198,9 @@ Inputs: purpose, transport, paired laptop, key, verified destination host (SSH),
 Safety rails on top of the rules:
 
 - **Rate limits:** at most 6 TOTP codes per hour and 200 signatures per 10-minute window; anything above asks for biometric.
-- **Visibility:** every automatic approval posts a silent notification ("Git signature for laptop-x") and an entry in a local audit log, exportable as JSON.
+- **Visibility:** every automatic approval posts a silent notification ("Git signature for laptop-x") and an entry in a local audit log. The Home tab shows the latest entries in words; **Export log** saves the whole log as one JSON array through the system file picker.
 - **Prompt:** approval requests use a high-priority notification with a full-screen intent, then `BiometricPrompt`. The screen shows the laptop, the operation, the key, and verified fields separately from fields reported by the laptop.
-- **Kill switch:** one tap in the app or the persistent notification pauses all automatic approvals.
+- **Kill switch:** one tap in the app ("Always ask me") or the persistent notification pauses all automatic approvals. Resuming them from the notification requires an unlocked phone.
 
 ## SSH agent
 

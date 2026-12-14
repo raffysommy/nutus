@@ -3,6 +3,7 @@ package dev.nutus.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -90,7 +91,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val exportLog = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri ?: return@registerForActivityResult
+        val service = Nutus.service ?: return@registerForActivityResult
+        Thread {
+            val result = runCatching {
+                contentResolver.openOutputStream(uri, "wt")!!.use { service.exportActivity(it) }
+            }
+            Nutus.update {
+                result.fold(
+                    { _ -> it.copy(notice = getString(R.string.activity_exported), error = null) },
+                    { e -> it.copy(error = getString(R.string.activity_export_failed, e.message ?: "")) },
+                )
+            }
+        }.start()
+    }
+
     private var draft by mutableStateOf<TotpDraft?>(null)
+    private var statusNotificationOn by mutableStateOf(true)
     private var permissionsOk by mutableStateOf(false)
     private var batteryOk by mutableStateOf(false)
 
@@ -115,6 +133,9 @@ class MainActivity : ComponentActivity() {
     private fun refresh() {
         permissionsOk = hasPermissions()
         batteryOk = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        statusNotificationOn = getSystemService(NotificationManager::class.java)
+            .getNotificationChannel(NutusService.STATUS_CHANNEL)
+            ?.let { it.importance != NotificationManager.IMPORTANCE_NONE } ?: true
     }
 
     private fun hasPermissions() = permissions.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
@@ -148,6 +169,14 @@ class MainActivity : ComponentActivity() {
                 .setPrompt(getString(R.string.totp_scan_prompt))
                 .setBeepEnabled(false)
                 .setOrientationLocked(false),
+        )
+    }
+
+    private fun statusNotificationSettings() {
+        startActivity(
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, NutusService.STATUS_CHANNEL),
         )
     }
 
@@ -217,6 +246,12 @@ class MainActivity : ComponentActivity() {
                             onBattery = ::askBattery,
                             onPair = { tab = Tab.Laptops; startScan() },
                             onKeys = { tab = Tab.Keys },
+                            statusNotificationOn = statusNotificationOn,
+                            onHideStatusNotification = ::statusNotificationSettings,
+                            onExport = {
+                                val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date())
+                                exportLog.launch("nutus-activity-$day.json")
+                            },
                         ),
                     )
                     Tab.Keys -> KeysTab(s)

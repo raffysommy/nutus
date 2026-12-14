@@ -21,6 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -46,6 +47,9 @@ class Setup(
     val onBattery: () -> Unit,
     val onPair: () -> Unit,
     val onKeys: () -> Unit,
+    val statusNotificationOn: Boolean,
+    val onHideStatusNotification: () -> Unit,
+    val onExport: () -> Unit,
 )
 
 @Composable
@@ -74,7 +78,15 @@ fun HomeTab(s: UiState, setup: Setup) {
         }
     }
 
-    Activity(s)
+    if (setup.statusNotificationOn && s.running) {
+        Tile {
+            Text(stringResource(R.string.status_notification_title), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.status_notification_text), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = setup.onHideStatusNotification) { Text(stringResource(R.string.status_notification_hide)) }
+        }
+    }
+
+    Activity(s, setup.onExport)
 }
 
 @Composable
@@ -165,7 +177,7 @@ private fun Step(n: Int, done: Boolean, title: Int, text: Int, button: Int, enab
 
 /** The audit log, in words: what each laptop asked for and what happened. */
 @Composable
-private fun Activity(s: UiState) {
+private fun Activity(s: UiState, onExport: () -> Unit) {
     // Reload whenever something changes (a request ends with a state update).
     val entries by produceState(emptyList<JSONObject>(), s.lastPing, s.sshKeys, s.totpAccounts, s.running) {
         value = withContext(Dispatchers.IO) { Nutus.service?.recentActivity(20) ?: emptyList() }
@@ -181,6 +193,7 @@ private fun Activity(s: UiState) {
                 ActivityRow(e)
             }
         }
+        TextButton(onClick = onExport) { Text(stringResource(R.string.activity_export)) }
     }
 }
 

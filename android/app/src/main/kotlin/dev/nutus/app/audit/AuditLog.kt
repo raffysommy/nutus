@@ -109,6 +109,16 @@ class AuditLog(private val context: Context) {
         file.appendText(line.toString() + "\n")
     }
 
+    /** Every entry, oldest first, as one JSON array. */
+    @Synchronized
+    fun export(out: java.io.OutputStream) {
+        val all = JSONArray()
+        if (file.exists()) {
+            file.forEachLine { line -> runCatching { JSONObject(line) }.getOrNull()?.let { all.put(it) } }
+        }
+        out.write(all.toString(2).toByteArray())
+    }
+
     /** The newest entries, newest first. */
     @Synchronized
     fun recent(n: Int): List<JSONObject> =

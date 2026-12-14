@@ -2,8 +2,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="app_name">nutus</string>
-    <string name="channel_link">Laptop link</string>
-    <string name="notification_text">Ready for paired laptops over Bluetooth</string>
     <string name="grant">Allow</string>
     <string name="allow">Allow</string>
     <string name="status_stopped">nutus is not running</string>
@@ -216,4 +214,16 @@
     <string name="away_all_ready">Push is set up for every laptop.</string>
     <string name="away_server">Push server: %1$s</string>
     <string name="pairing_waiting_title">Pairing…</string>
+    <string name="channel_status">Status</string>
+    <string name="channel_status_text">Shows that nutus is running. You can turn it off: nutus keeps working.</string>
+    <string name="notification_text">Ready for your laptops</string>
+    <string name="notification_paused">Always asking: automatic approvals paused</string>
+    <string name="notification_pause">Always ask me</string>
+    <string name="notification_resume">Allow automatic again</string>
+    <string name="status_notification_title">Status notification</string>
+    <string name="status_notification_text">Android shows a notification while nutus runs in the background. If it bothers you, turn it off: nutus keeps working, and approval requests still appear.</string>
+    <string name="status_notification_hide">Turn it off</string>
+    <string name="activity_export">Export log</string>
+    <string name="activity_exported">Activity log saved</string>
+    <string name="activity_export_failed">Could not save the log: %1$s</string>
 </resources>

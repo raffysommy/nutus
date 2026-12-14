@@ -28,7 +28,14 @@ class Advertiser(context: Context) {
     private val manager = context.getSystemService(BluetoothManager::class.java)
     private val service = ParcelUuid.fromString(bleUuids().service)
     private var current: ByteArray? = null
-    private var fast = false
+    private var mode = Mode.Balanced
+
+    /** Advertising interval: about 100 ms, 250 ms and 1 s. */
+    enum class Mode(val android: Int) {
+        Pairing(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY),
+        Balanced(AdvertiseSettings.ADVERTISE_MODE_BALANCED),
+        LowPower(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER),
+    }
 
     private val callback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
@@ -38,24 +45,22 @@ class Advertiser(context: Context) {
     }
 
     /**
-     * Advertises `tag`; `fast` while pairing (shorter interval, discoverable).
+     * Advertises `tag` in `mode`; discoverable only while pairing.
      * `force` starts again even with the same tag: a connection on a legacy
      * connectable advertisement stops it in the controller, and the stack
      * does not always resume it after the disconnection.
      */
     @Synchronized
-    fun advertise(tag: ByteArray, fast: Boolean, force: Boolean = false) {
-        if (!force && current?.contentEquals(tag) == true && this.fast == fast) return
+    fun advertise(tag: ByteArray, mode: Mode, force: Boolean = false) {
+        if (!force && current?.contentEquals(tag) == true && this.mode == mode) return
         stop()
         val adv = manager.adapter?.bluetoothLeAdvertiser ?: return
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(
-                if (fast) AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY else AdvertiseSettings.ADVERTISE_MODE_BALANCED,
-            )
+            .setAdvertiseMode(mode.android)
             .setConnectable(true)
             .setTimeout(0)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
-            .apply { if (Build.VERSION.SDK_INT >= 34) setDiscoverable(fast) }
+            .apply { if (Build.VERSION.SDK_INT >= 34) setDiscoverable(mode == Mode.Pairing) }
             .build()
         val data = AdvertiseData.Builder()
             .setIncludeDeviceName(false)
@@ -64,7 +69,7 @@ class Advertiser(context: Context) {
             .build()
         adv.startAdvertising(settings, data, callback)
         current = tag.copyOf()
-        this.fast = fast
+        this.mode = mode
     }
 
     @Synchronized

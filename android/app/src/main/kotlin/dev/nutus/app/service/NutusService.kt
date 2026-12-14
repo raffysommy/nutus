@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.nutus.app.service
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import android.Manifest
 import android.app.AlarmManager
 import android.app.Notification
@@ -75,6 +83,11 @@ class NutusService : Service() {
     private lateinit var signKeys: SshKeys
     private lateinit var ssh: SshResponder
     private lateinit var responder: TotpResponder
+    /** When a laptop was last connected (elapsed realtime), for the advertising interval. */
+    @Volatile
+    private var lastConnected = SystemClock.elapsedRealtime()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var notificationJob: Job? = null
     private lateinit var audit: AuditLog
     private lateinit var settings: NutusSettings
     private lateinit var ntfy: NtfyLink
@@ -153,7 +166,8 @@ class NutusService : Service() {
         )
         loadUsage()
         gatt = GattServer(this, worker, { pairing != null }, ::handlerFor) {
-            // A connection stops a legacy advertisement; advertise again.
+            // A disconnection: advertise again (a connection stopped it).
+            lastConnected = SystemClock.elapsedRealtime()
             rotate(force = true)
         }
         if (!hasBluetoothPermissions()) {
@@ -218,12 +232,15 @@ class NutusService : Service() {
         when (intent?.action) {
             ACTION_ROTATE -> worker.execute { rotate() }
             ACTION_PAIR -> intent.getStringExtra(EXTRA_QR)?.let { text -> worker.execute { startPairing(text) } }
+            ACTION_PAUSE -> setPaused(true)
+            ACTION_RESUME -> setPaused(false)
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         Nutus.service = null
+        scope.cancel()
         Nutus.update { it.copy(running = false, connectedLaptop = null, pairing = null) }
         unlockReceiver?.let { runCatching { unregisterReceiver(it) } }
         bluetoothReceiver?.let { runCatching { unregisterReceiver(it) } }
@@ -305,6 +322,9 @@ class NutusService : Service() {
         signKeys.untrust(idHex, fingerprint)
         Nutus.update { it.copy(sshKeys = signKeys.all) }
     }
+
+    /** Writes the whole audit log as a JSON array (export). */
+    fun exportActivity(out: java.io.OutputStream) = audit.export(out)
 
     /** The newest audit log entries, newest first (for the Home tab). */
     fun recentActivity(n: Int): List<org.json.JSONObject> =
@@ -466,6 +486,8 @@ class NutusService : Service() {
             is LinkEvent.SessionStarted -> {
                 Log.i(TAG, "session with ${e.laptop.name}")
                 Nutus.update { it.copy(connectedLaptop = e.laptop.name, sessionSince = System.currentTimeMillis()) }
+                // Every paired laptop may now be connected: slow advertising down.
+                rotate()
             }
             is LinkEvent.Pinged -> Nutus.update { it.copy(lastPing = System.currentTimeMillis()) }
             is LinkEvent.ConfirmPairing ->
@@ -487,13 +509,28 @@ class NutusService : Service() {
     }
 
     /** Advertises the right tag now and schedules the next rotation. */
+    /**
+     * Advertising, tuned for battery: fast while pairing; at low power while
+     * every paired laptop is connected, or after [IDLE_AFTER_MS] without any
+     * connection (checked at each rotation, so no extra wakeups); balanced
+     * otherwise. It never stops: the laptop's Bluetooth stack can keep a
+     * connection up after its daemon went away, and the daemon finds the
+     * phone again only by its advertisement.
+     */
     private fun rotate(force: Boolean = false) {
         val p = pairing
         val now = System.currentTimeMillis() / 1000
+        val connected = gatt.connected()
+        if (connected > 0) lastConnected = SystemClock.elapsedRealtime()
+        val idle = SystemClock.elapsedRealtime() - lastConnected > IDLE_AFTER_MS
         when {
-            p != null -> adv.advertise(blePairingAdvTag(p.qr.pairingSecret), fast = true, force = force)
-            keys.laptops.isNotEmpty() -> adv.advertise(bleAdvTag(keys.advKey, now.toULong()), fast = false, force = force)
-            else -> adv.stop()
+            p != null -> adv.advertise(blePairingAdvTag(p.qr.pairingSecret), Advertiser.Mode.Pairing, force = force)
+            keys.laptops.isEmpty() -> adv.stop()
+            else -> adv.advertise(
+                bleAdvTag(keys.advKey, now.toULong()),
+                if (idle || connected >= keys.laptops.size) Advertiser.Mode.LowPower else Advertiser.Mode.Balanced,
+                force = force,
+            )
         }
         scheduleRotation(now)
     }
@@ -525,22 +562,64 @@ class NutusService : Service() {
         listOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE)
             .all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
+    /**
+     * The foreground service's notification, with the kill switch. The channel
+     * asks for minimum importance (Android raises a foreground service's
+     * notification to low), and the user may turn it off from the app: the
+     * service runs on regardless, and Android 13+ lists it in the task
+     * manager instead.
+     */
     private fun startInForeground() {
         val nm = getSystemService(NotificationManager::class.java)
+        // Channel importance is fixed at creation: the old LOW channel goes.
+        nm.deleteNotificationChannel(OLD_CHANNEL)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.channel_link), NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(CHANNEL, getString(R.string.channel_status), NotificationManager.IMPORTANCE_MIN).apply {
+                description = getString(R.string.channel_status_text)
+                setShowBadge(false)
+            },
         )
+        startForeground(NOTIFICATION_ID, statusNotification(Nutus.state.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        notificationJob = scope.launch {
+            Nutus.state
+                .map { Triple(it.connectedLaptop, it.paused, it.laptops.isEmpty()) }
+                .distinctUntilChanged()
+                .collect { nm.notify(NOTIFICATION_ID, statusNotification(Nutus.state.value)) }
+        }
+    }
+
+    private fun statusNotification(s: UiState): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
-        val n = Notification.Builder(this, CHANNEL)
+        val toggle = PendingIntent.getService(
+            this, 1,
+            Intent(this, NutusService::class.java).setAction(if (s.paused) ACTION_RESUME else ACTION_PAUSE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val text = when {
+            s.paused -> getString(R.string.notification_paused)
+            s.connectedLaptop != null -> getString(R.string.status_connected, s.connectedLaptop)
+            s.laptops.isEmpty() -> getString(R.string.status_unpaired)
+            else -> getString(R.string.notification_text)
+        }
+        return Notification.Builder(this, CHANNEL)
             .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.notification_text))
+            .setContentTitle(text)
             .setContentIntent(open)
             .setOngoing(true)
+            .setShowWhen(false)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    getString(if (s.paused) R.string.notification_resume else R.string.notification_pause),
+                    toggle,
+                )
+                    // Pausing is always safe; resuming automatic approvals needs an unlocked phone.
+                    .setAuthenticationRequired(s.paused)
+                    .build(),
+            )
             .build()
-        startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
     }
 
     /** Rotates the advertising tag (alarm). */
@@ -561,12 +640,19 @@ class NutusService : Service() {
 
     companion object {
         private const val TAG = "NutusService"
-        private const val CHANNEL = "link"
+        private const val CHANNEL = "status"
+        private const val OLD_CHANNEL = "link"
         private const val NOTIFICATION_ID = 1
         private const val PERIOD = 900L
+        private const val IDLE_AFTER_MS = 10 * 60_000L
         private const val PAIRING_WINDOW_MS = 120_000L
         const val ACTION_ROTATE = "dev.nutus.app.ROTATE"
         const val ACTION_PAIR = "dev.nutus.app.PAIR"
+        const val ACTION_PAUSE = "dev.nutus.app.PAUSE"
+        const val ACTION_RESUME = "dev.nutus.app.RESUME"
+
+        /** The status notification's channel, for "hide it" in the app. */
+        const val STATUS_CHANNEL = CHANNEL
         const val EXTRA_QR = "qr"
 
         fun start(context: Context) {
