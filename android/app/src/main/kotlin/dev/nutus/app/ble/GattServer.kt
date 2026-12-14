@@ -13,6 +13,8 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.os.Build
+import android.os.Handler as LooperHandler
+import android.os.Looper
 import android.util.Log
 import dev.nutus.core.BleFragmenter
 import dev.nutus.core.BleReassembler
@@ -53,6 +55,8 @@ class GattServer(
     private val manager = context.getSystemService(BluetoothManager::class.java)
     private var server: BluetoothGattServer? = null
     private lateinit var tx: BluetoothGattCharacteristic
+    private lateinit var service: BluetoothGattService
+    private val timers = LooperHandler(Looper.getMainLooper())
     private val connections = HashMap<String, Connection>()
 
     /** One connected laptop. */
@@ -64,6 +68,7 @@ class GattServer(
         private var inFlight = false
         internal var handler: Handler? = null
         private var subscribed = false
+        internal val isSubscribed get() = subscribed
 
         val address: String get() = device.address
 
@@ -142,7 +147,7 @@ class GattServer(
     fun open() {
         if (server != null) return
         val s = manager.openGattServer(context, callback) ?: error("cannot open the GATT server")
-        val service = BluetoothGattService(serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        service = BluetoothGattService(serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         val rx = BluetoothGattCharacteristic(
             rxUuid,
             BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
@@ -161,7 +166,22 @@ class GattServer(
         server = s
     }
 
+    /**
+     * A bonded laptop can keep a GATT cache taken while the service was not
+     * registered (the app was stopped) and then never see it. Registering
+     * the service again sends Service Changed, so the laptop discovers it.
+     * Done only when no laptop is subscribed, so no link is disturbed.
+     */
+    private fun refreshIfUnused(c: Connection) {
+        val s = server ?: return
+        if (connections[c.device.address] !== c || connections.values.any { it.isSubscribed }) return
+        Log.i(TAG, "no subscription after connect: registering the service again")
+        s.removeService(service)
+        s.addService(service)
+    }
+
     fun close() {
+        timers.removeCallbacksAndMessages(null)
         worker.execute {
             connections.values.forEach { it.handler?.onClosed() }
             connections.clear()
@@ -183,7 +203,9 @@ class GattServer(
                             server?.cancelConnection(device)
                             return@execute
                         }
-                        connections[device.address] = Connection(device)
+                        val c = Connection(device)
+                        connections[device.address] = c
+                        timers.postDelayed({ worker.execute { refreshIfUnused(c) } }, SUBSCRIBE_GRACE_MS)
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
                         connections.remove(device.address)?.endLink()
@@ -262,6 +284,9 @@ class GattServer(
     companion object {
         private const val TAG = "NutusGatt"
         private val MIN_MTU = 23u
+
+        /** How long a laptop has to subscribe before the service is registered again. */
+        private const val SUBSCRIBE_GRACE_MS = 5_000L
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 }

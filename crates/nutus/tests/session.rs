@@ -16,6 +16,7 @@ use nutus::pairing::{self, Offer, PairError};
 use nutus::store::Pairing;
 use nutus::transport::{Transport, TransportError, loopback};
 use nutus_core::hybrid::StaticIdentity;
+use nutus_core::msg::Message;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -145,18 +146,16 @@ async fn ping_and_hourly_rekey() {
     assert!(s.pings >= 290, "{} pings", s.pings);
 }
 
-#[tokio::test(start_paused = true)]
-async fn silent_phone_ends_the_session() {
-    let r = rig().await;
+/// A link to a phone that answers the handshake and Hello, then stops
+/// answering but keeps the link open (a phone whose app stopped while its
+/// Bluetooth stack kept the connection).
+fn silent_phone(r: &Rig) -> loopback::Loopback {
     let (l, p) = loopback::pair();
     let phone = r.phone.clone();
-    // Answers the handshake and Hello, then stops answering but keeps the
-    // link open (a phone whose app was frozen).
     tokio::spawn(async move {
         let mut s = Served::default();
         let (inner, outer) = loopback::pair();
         let relay = async {
-            // Forward the first three frames each way, then swallow.
             for _ in 0..2 {
                 let f = p.recv().await.unwrap();
                 inner.send(f.frame).await.unwrap();
@@ -167,6 +166,13 @@ async fn silent_phone_ends_the_session() {
         };
         tokio::join!(phone.serve(&outer, &mut s), relay);
     });
+    l
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_phone_ends_the_session() {
+    let r = rig().await;
+    let l = silent_phone(&r);
     let (_cmd_tx, mut cmd_rx) = mpsc::channel(4);
     let (st_tx, _) = watch::channel(LinkStatus::default());
     let started = Instant::now();
@@ -183,8 +189,44 @@ async fn silent_phone_ends_the_session() {
     .await
     .unwrap_err();
     assert!(matches!(e, LinkError::PhoneSilent(3)), "{e}");
-    // Three missed keepalives 30 s apart, detected at the fourth.
-    assert_eq!(started.elapsed().as_secs(), 120);
+    // A keepalive after 30 s idle, two more 10 s apart once it is
+    // unanswered, detected when the fourth is due.
+    assert_eq!(started.elapsed().as_secs(), 60);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unanswered_request_probes_at_once() {
+    let r = rig().await;
+    let l = silent_phone(&r);
+    let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
+    let (st_tx, _) = watch::channel(LinkStatus::default());
+    let (tx, rx) = oneshot::channel();
+    cmd_tx
+        .send(Command::Request {
+            msg: Message::Ping,
+            limit: Duration::from_secs(5),
+            reply: tx,
+        })
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let e = link::run(
+        &r.laptop,
+        &r.pairing.peer().unwrap(),
+        "Pixel 9",
+        "laptop",
+        &l,
+        &mut cmd_rx,
+        &st_tx,
+        &Timing::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(rx.await.unwrap().is_err());
+    assert!(matches!(e, LinkError::PhoneSilent(3)), "{e}");
+    // The request expires at 5 s and a ping goes out at once; two more
+    // follow 10 s apart, detected when the fourth is due.
+    assert_eq!(started.elapsed().as_secs(), 35);
 }
 
 /// A phone that drops its link at `off_at` and is unreachable until

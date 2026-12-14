@@ -202,6 +202,8 @@ pub async fn run(
 
     let mut pending: HashMap<Vec<u8>, Pending> = HashMap::new();
     let mut missed: u32 = 0;
+    // Something went unanswered: ping now rather than at the idle interval.
+    let mut probe = false;
     let mut last_activity = Instant::now();
     let mut rekey: Option<(SessionInitiator, Instant)> = None;
 
@@ -215,7 +217,16 @@ pub async fn run(
             rekey = Some((init, Instant::now() + timing.step_timeout));
             tracing::debug!("rekey started");
         }
-        let ping_at = last_activity + timing.ping_every;
+        // Once a ping is unanswered the next ones follow at the step
+        // timeout, so a phone whose app stopped (its Bluetooth stack can keep
+        // the connection) is noticed in seconds rather than minutes.
+        let ping_at = if probe {
+            Instant::now()
+        } else if missed > 0 {
+            last_activity + timing.step_timeout
+        } else {
+            last_activity + timing.ping_every
+        };
         let rekey_deadline = rekey.as_ref().map(|(_, d)| *d);
         let expire_at = pending
             .values()
@@ -247,6 +258,7 @@ pub async fn run(
                 for p in pending.values_mut() {
                     if p.deadline <= now && let Some(r) = p.reply.take() {
                         r.fail("the phone did not answer in time");
+                        probe = true;
                     }
                 }
             }
@@ -271,6 +283,7 @@ pub async fn run(
                 let sent = Instant::now();
                 pending.insert(env.id.clone(), Pending { sent, deadline: sent + timing.step_timeout, reply: None });
                 missed += 1;
+                probe = false;
                 last_activity = Instant::now();
             }
             () = async {
@@ -301,6 +314,7 @@ pub async fn run(
                 frames += 1;
                 last_activity = Instant::now();
                 missed = 0;
+                probe = false;
                 let rekeying = rekey.is_some();
                 handle(link, &mut session, &mut frames, &mut pending, status, rekeying, env).await?;
             }

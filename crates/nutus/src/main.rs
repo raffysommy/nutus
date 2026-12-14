@@ -347,14 +347,16 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
     .await
     .map_err(|e| format!("cannot register the Bluetooth pairing agent: {e}"))?;
     let want = offer.adv_tag();
-    let (peripheral, ()) = tokio::time::timeout(
+    let (peripheral, (), scan) = tokio::time::timeout(
         pairing::PAIRING_TIMEOUT,
         ble::find(&adapter, |tag| (tag == want).then_some(())),
     )
     .await
     .map_err(|_| "no phone came; scan the code within two minutes")??;
     println!("Found the phone; connecting. Accept the Bluetooth pairing request if one appears.");
-    let link = ble::BleLink::open(&adapter, peripheral).await?;
+    let link = ble::BleLink::open(&adapter, peripheral).await;
+    scan.stop(&adapter).await;
+    let link = link?;
     let paired = pairing::respond(&identity, &offer, &link, |info| async move {
         println!(
             "Phone \"{}\" (key {}) wants to pair.",

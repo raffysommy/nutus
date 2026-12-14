@@ -53,6 +53,13 @@ the link. (A Bluetooth stack may keep a connection up after the laptop's
 process exits; the next process's subscription then still gets a clean
 link.)
 
+A bonded laptop may hold a GATT cache taken while the phone's service was
+not registered (the app was stopped). If a laptop connects and does not
+subscribe within 5 s, and no other laptop is subscribed, the phone
+registers the service again; the stack then sends Service Changed. A
+laptop that does not find the service after discovery waits up to 12 s
+for it to appear before disconnecting.
+
 ## Advertising
 
 The phone advertises only while the app holds at least one pairing:
@@ -97,7 +104,10 @@ at both devices.
    the phone tries each paired laptop's key until `session-1` decrypts.
 2. The laptop sends `Hello`; the phone answers `HelloAck`.
 3. The laptop sends `Ping` every 30 seconds when idle; three unanswered
-   pings, or a disconnect, end the session.
+   pings, or a disconnect, end the session. Once a ping is unanswered, the
+   next ones follow 10 seconds apart; when a request goes unanswered, the
+   laptop pings at once. (The phone's Bluetooth stack can keep the
+   connection up after the app stops; the pings notice that.)
 4. Rekeying: after an hour or 2^16 frames in either direction, the laptop
    waits until no request is outstanding and writes a new `session-1` on the
    same link. The phone answers `session-2` and switches to the new session;
