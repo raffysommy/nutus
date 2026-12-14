@@ -11,6 +11,7 @@ uniffi::setup_scaffolding!("nutus_core");
 pub mod base45;
 pub mod ble;
 pub mod hybrid;
+pub mod keyimport;
 pub mod msg;
 pub mod ntfy;
 pub mod policy;

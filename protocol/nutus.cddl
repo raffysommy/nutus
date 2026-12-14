@@ -26,6 +26,7 @@ envelope = hello-msg / hello-ack-msg / ping-msg / pong-msg / pair-confirm-msg
          / sign-request-msg / sign-response-msg
          / totp-request-msg / totp-response-msg
          / import-key-msg / import-result-msg
+         / rotate-key-msg / rotate-result-msg
 
 ; Fields common to every envelope; each message adds 1 (type) and 4 (body).
 env-common = (
@@ -34,7 +35,7 @@ env-common = (
   3 => unix-time,  ; ts
 )
 
-; Message type numbers (key 1). 6–15, 20–31, 34–47 and 50–63 are free for
+; Message type numbers (key 1). 6–15, 20–31, 34–47 and 52–63 are free for
 ; release-1 additions; 64–127 are reserved for roadmap messages (approval
 ; requests, CTAP relay, PKCS#11); 128 and above are for experiments.
 hello-msg         = { env-common, 1 => 1,  4 => hello }
@@ -50,6 +51,8 @@ totp-request-msg  = { env-common, 1 => 32, 4 => totp-request }
 totp-response-msg = { env-common, 1 => 33, 4 => totp-response }
 import-key-msg    = { env-common, 1 => 48, 4 => import-key }
 import-result-msg = { env-common, 1 => 49, 4 => import-result }
+rotate-key-msg    = { env-common, 1 => 50, 4 => rotate-key }
+rotate-result-msg = { env-common, 1 => 51, 4 => rotate-result }
 
 id        = bstr .size 16
 key-id    = bstr .size 16
@@ -169,6 +172,19 @@ import-result = {
   0 => key-id,
   1 => storage,              ; protection label achieved
   2 => protection,
+} / failure
+
+; A new key generated on the phone with the old key's purpose and
+; protection; the old key is marked retiring. BLE only, like import.
+rotate-key = {
+  0 => key-id,               ; the key to replace
+  ? 1 => alg,                ; the new key's algorithm (the phone picks if absent)
+  ? 2 => tstr,               ; the new key's label
+}
+
+rotate-result = {
+  0 => key-info,             ; the new key
+  ? 1 => [+ tstr],           ; SHA256 fingerprints of hosts the old key was used for
 } / failure
 
 ; ---------------------------------------------------------------------------

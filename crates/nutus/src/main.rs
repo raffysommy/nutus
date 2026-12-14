@@ -71,6 +71,38 @@ enum Cmd {
     List,
     /// Forget a paired phone (by name or id prefix).
     Unpair { phone: String },
+    /// Keys on the phone, with origin and protection level.
+    Keys,
+    /// Move an existing SSH private key onto the phone (over Bluetooth only).
+    Import {
+        /// The private key file (OpenSSH, or PEM PKCS#1, PKCS#8 or SEC1).
+        file: std::path::PathBuf,
+        /// `ssh-auth` (logins) or `git-ssh` (Git signing).
+        #[arg(long, default_value = "ssh-auth", value_parser = ["ssh-auth", "git-ssh"])]
+        purpose: String,
+        /// `per-use`, `window` or `app-policy` (default: `window` for logins,
+        /// `app-policy` for Git signing).
+        #[arg(long, value_parser = ["per-use", "window", "app-policy"])]
+        protection: Option<String>,
+        /// Label on the phone (default: the key's comment or the file name).
+        #[arg(long)]
+        label: Option<String>,
+        /// Keep the file without asking whether to delete it.
+        #[arg(long)]
+        keep: bool,
+    },
+    /// Replace a key with a new one generated in the phone's hardware; the
+    /// old key is marked retiring until you delete it in the app.
+    Rotate {
+        /// The key: its label, or an id prefix from `nutus keys`.
+        key: String,
+        /// The new key's algorithm (default: ECDSA P-256, in StrongBox when available).
+        #[arg(long, value_parser = ["ecdsa-p256", "ed25519"])]
+        alg: Option<String>,
+        /// The new key's label (default: derived from the old one).
+        #[arg(long)]
+        label: Option<String>,
+    },
     /// SSH keys on the phone.
     Ssh {
         #[command(subcommand)]
@@ -253,6 +285,15 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
             Ok(())
         }
         Cmd::Totp { cmd } => totp(&paths, cmd).await,
+        Cmd::Keys => keys(&paths).await,
+        Cmd::Import {
+            file,
+            purpose,
+            protection,
+            label,
+            keep,
+        } => import(&paths, &file, purpose, protection, label, keep).await,
+        Cmd::Rotate { key, alg, label } => rotate(&paths, key, alg, label).await,
         Cmd::Ssh { cmd: SshCmd::Keys } => {
             let keys = nutus::ssh_agent::client_list(&nutus::ssh_agent::socket(&paths)).await?;
             if keys.is_empty() {
@@ -291,6 +332,168 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
             }
         }
     }
+}
+
+fn api_ok(r: api::Response) -> Result<api::Response, Error> {
+    if r.ok {
+        Ok(r)
+    } else {
+        Err(r.error.unwrap_or_else(|| "request failed".into()).into())
+    }
+}
+
+async fn keys(paths: &Paths) -> Result<(), Error> {
+    let r = api_ok(api::call(&paths.socket(), &Request::Keys).await?)?;
+    let keys = r.keys.unwrap_or_default();
+    if keys.is_empty() {
+        println!("no keys on the phone; create one in the app or run `nutus import`");
+    }
+    let width = keys
+        .iter()
+        .map(|k| k.label.chars().count())
+        .max()
+        .unwrap_or(0);
+    for k in keys {
+        println!(
+            "{}  {:<width$} {:<8} {:<10} {:<10} {:<9} {}{}",
+            &k.id[..8.min(k.id.len())],
+            k.label,
+            k.purpose,
+            k.alg,
+            k.protection,
+            k.storage,
+            k.origin,
+            if k.retiring { "  retiring" } else { "" },
+        );
+    }
+    Ok(())
+}
+
+/// Largest key file read: OpenSSH RSA-4096 files are about 3.4 KB.
+const MAX_KEY_FILE: u64 = 64 * 1024;
+
+async fn import(
+    paths: &Paths,
+    file: &Path,
+    purpose: String,
+    protection: Option<String>,
+    label: Option<String>,
+    keep: bool,
+) -> Result<(), Error> {
+    use nutus::keyfile;
+    use std::io::{IsTerminal, Write};
+    let meta = std::fs::metadata(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    if meta.len() > MAX_KEY_FILE {
+        return Err(format!("{}: too large for a key file", file.display()).into());
+    }
+    let text = zeroize::Zeroizing::new(
+        std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?,
+    );
+    let shown = file.display().to_string();
+    let parsed = keyfile::parse(&text, || keyfile::prompt_passphrase(&shown))?;
+    drop(text);
+    let blob = parsed.blob()?;
+    let fingerprint = nutus_core::ssh::fingerprint(&blob);
+    let label = label
+        .or_else(|| parsed.comment.clone())
+        .or_else(|| file.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "imported".into());
+    let protection = protection.unwrap_or_else(|| {
+        if purpose == "git-ssh" {
+            "app-policy"
+        } else {
+            "window"
+        }
+        .into()
+    });
+    println!(
+        "{} key {fingerprint} ({label}): approve the import on the phone",
+        parsed.alg().as_str()
+    );
+    let req = Request::Import {
+        pkcs8: api::SecretHex(hex::encode(&*parsed.pkcs8)),
+        purpose: purpose.clone(),
+        protection,
+        label: label.clone(),
+        created: None,
+    };
+    drop(parsed);
+    let r = api_ok(api::call(&paths.socket(), &req).await?)?;
+    drop(req);
+    let k = r.key.ok_or("the daemon did not return the key")?;
+    println!(
+        "imported as {label:?}: stored in {}, protection {}",
+        k.storage, k.protection
+    );
+    let key = nutus_core::ssh::parse_key(&blob).map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        nutus_core::ssh::authorized_key(&key, &format!("{label} (nutus)"))
+    );
+    if k.storage == "software" {
+        println!(
+            "note: this phone cannot keep the key in its secure hardware; it is stored \
+             encrypted by a hardware key and exists in app memory while signing"
+        );
+    }
+    if purpose == "git-ssh" {
+        println!("to sign commits with it: nutus git setup");
+    }
+    if keep || !std::io::stdin().is_terminal() {
+        println!("kept {}", file.display());
+        return Ok(());
+    }
+    println!(
+        "The phone now holds this key. Delete {} from this laptop?\n\
+         On SSDs deletion is not reliable: treat the old file as possibly recoverable, \
+         and rotate the key (`nutus rotate {label:?}`) when you can.",
+        file.display()
+    );
+    print!("Delete it? [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if answer.trim().eq_ignore_ascii_case("y") {
+        std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        println!("deleted {} (the .pub file is kept)", file.display());
+    } else {
+        println!("kept {}", file.display());
+    }
+    Ok(())
+}
+
+async fn rotate(
+    paths: &Paths,
+    key: String,
+    alg: Option<String>,
+    label: Option<String>,
+) -> Result<(), Error> {
+    println!("approve the new key on the phone");
+    let r = api_ok(api::call(&paths.socket(), &Request::Rotate { key, alg, label }).await?)?;
+    let k = r.key.ok_or("the daemon did not return the key")?;
+    println!(
+        "new key {:?} ({}, {}, {}); the old key is marked retiring",
+        k.label, k.alg, k.storage, k.protection
+    );
+    if let Some(line) = &k.authorized_key {
+        println!("\nAdd this line to ~/.ssh/authorized_keys on each host:\n{line}");
+    }
+    let hosts = r.hosts.unwrap_or_default();
+    if hosts.is_empty() {
+        println!("\nThe old key was not used for any host the phone verified.");
+    } else {
+        println!("\nThe old key was used for these hosts (host key fingerprints):");
+        for h in hosts {
+            println!("  {h}");
+        }
+    }
+    if k.purpose == "git-ssh" {
+        println!(
+            "\nFor Git: add the new key to your forge as a signing key, then `nutus git setup`."
+        );
+    }
+    println!("When every host has the new key, delete the old one in the app.");
+    Ok(())
 }
 
 async fn totp(paths: &Paths, cmd: TotpCmd) -> Result<(), Error> {

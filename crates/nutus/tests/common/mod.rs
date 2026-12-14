@@ -12,8 +12,8 @@ use nutus_core::hybrid::payload::PairingQr;
 use nutus_core::hybrid::session::SessionResponder;
 use nutus_core::hybrid::{PeerKeys, StaticIdentity, TransportSession};
 use nutus_core::msg::{
-    Failure, FailureStatus, HelloAck, KeyInfo, Keys, Message, PROTOCOL_VERSION, PairConfirm,
-    SignResponse, TotpResponse,
+    Alg, Failure, FailureStatus, HelloAck, ImportResult, KeyInfo, KeyOrigin, Keys, Message,
+    PROTOCOL_VERSION, PairConfirm, RotateResult, SignResponse, Storage, TotpResponse,
 };
 
 pub struct FakePhone {
@@ -32,6 +32,10 @@ pub struct FakePhone {
     pub sshsig_seen: std::sync::Mutex<Vec<nutus_core::ssh::SshsigCheck>>,
     /// The UnifiedPush endpoint reported in HelloAck.
     pub push_endpoint: std::sync::Mutex<Option<String>>,
+    /// Keys imported so far: label and what the PKCS#8 turned out to be.
+    pub imported: std::sync::Mutex<Vec<(String, nutus_core::keyimport::ImportedKey)>>,
+    /// Keys rotated so far (old key ids).
+    pub rotated: std::sync::Mutex<Vec<Vec<u8>>>,
 }
 
 /// What a phone-side run saw.
@@ -132,6 +136,65 @@ impl FakePhone {
             }
             Message::TotpRequest(t) => Message::TotpResponse(self.totp_code(t, served)),
             Message::SignRequest(r) => Message::SignResponse(self.ssh_sign(r)),
+            Message::ImportKey(_) if ntfy => {
+                Message::ImportResult(ImportResult::Failure(not_over_ntfy()?))
+            }
+            Message::ImportKey(i) => {
+                Message::ImportResult(match nutus_core::keyimport::inspect_pkcs8(&i.pkcs8) {
+                    Ok(k) => {
+                        self.imported.lock().unwrap().push((i.label.clone(), k));
+                        ImportResult::Imported {
+                            key_id: vec![0x1f; 16],
+                            storage: Storage::Tee,
+                            protection: i.protection.clone(),
+                        }
+                    }
+                    Err(e) => ImportResult::Failure(Failure {
+                        status: FailureStatus::Error,
+                        reason: Some(e.to_string()),
+                    }),
+                })
+            }
+            Message::RotateKey(_) if ntfy => {
+                Message::RotateResult(RotateResult::Failure(not_over_ntfy()?))
+            }
+            Message::RotateKey(r) => {
+                Message::RotateResult(match self.ssh.iter().find(|(k, _)| k.key_id == r.key_id) {
+                    Some((old, _)) => {
+                        self.rotated.lock().unwrap().push(r.key_id.clone());
+                        let new = p256::ecdsa::SigningKey::from_slice(&[0x42; 32]).unwrap();
+                        let spki = p256::pkcs8::EncodePublicKey::to_public_key_der(
+                            &p256::PublicKey::from(new.verifying_key()),
+                        )
+                        .unwrap();
+                        RotateResult::Rotated {
+                            key: KeyInfo {
+                                key_id: vec![0x2e; 16],
+                                alg: r.alg.clone().unwrap_or(Alg::EcdsaP256),
+                                purpose: old.purpose.clone(),
+                                protection: old.protection.clone(),
+                                storage: Storage::StrongBox,
+                                origin: KeyOrigin::Generated,
+                                label: r
+                                    .label
+                                    .clone()
+                                    .unwrap_or_else(|| format!("{} (new)", old.label)),
+                                created: channel::now(),
+                                public_key: Some(spki.as_bytes().to_vec()),
+                                totp_origins: vec![],
+                                retiring: false,
+                            },
+                            hosts: vec![
+                                "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into(),
+                            ],
+                        }
+                    }
+                    None => RotateResult::Failure(Failure {
+                        status: FailureStatus::Error,
+                        reason: Some("no such key".into()),
+                    }),
+                })
+            }
             _ => return None,
         })
     }
@@ -166,6 +229,8 @@ impl FakePhone {
             ssh_seen: std::sync::Mutex::new(Vec::new()),
             sshsig_seen: std::sync::Mutex::new(Vec::new()),
             push_endpoint: std::sync::Mutex::new(None),
+            imported: std::sync::Mutex::new(Vec::new()),
+            rotated: std::sync::Mutex::new(Vec::new()),
         }
     }
 

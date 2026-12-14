@@ -180,7 +180,7 @@ class PhoneLink(
                 settle()
                 return
             }
-            is Message.ListKeys, is Message.TotpRequest, is Message.SignRequest, is Message.ImportKey -> {
+            is Message.ListKeys, is Message.TotpRequest, is Message.SignRequest, is Message.ImportKey, is Message.RotateKey -> {
                 val l = laptop ?: throw LinkException("request outside a session")
                 if (paired != null) throw LinkException("request during pairing")
                 requests.onRequest(l, m, Via.BLE) { r -> respond(env.id, r) }

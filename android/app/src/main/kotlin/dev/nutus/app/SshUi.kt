@@ -35,6 +35,7 @@ import dev.nutus.app.service.Nutus
 import dev.nutus.app.service.UiState
 import dev.nutus.core.proto.Alg
 import dev.nutus.core.proto.Protection
+import dev.nutus.core.proto.KeyOrigin
 import dev.nutus.core.proto.Purpose
 import dev.nutus.core.ssh.KnownHost
 import dev.nutus.core.ssh.SshKey
@@ -53,7 +54,15 @@ fun SshSection(s: UiState) {
     for (k in s.sshKeys) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(k.label, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    buildString {
+                        append(k.label)
+                        if (k.origin == KeyOrigin.Imported) append(" · ").append(stringResource(R.string.key_imported))
+                        if (k.retiring) append(" · ").append(stringResource(R.string.key_retiring))
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (k.retiring) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified,
+                )
                 Text(
                     stringResource(R.string.ssh_key_line, purposeName(k.purpose), algName(k.alg), storageName(k.storage), SshKeys.protectionText(k.protection)),
                     style = MaterialTheme.typography.bodySmall,
@@ -133,6 +142,9 @@ private fun purposeName(p: Purpose) = when (p) {
 private fun algName(alg: Alg) = when (alg) {
     Alg.Ed25519 -> "Ed25519"
     Alg.EcdsaP256 -> "ECDSA P-256"
+    Alg.EcdsaP384 -> "ECDSA P-384"
+    Alg.EcdsaP521 -> "ECDSA P-521"
+    Alg.Rsa -> "RSA"
     else -> alg.toString()
 }
 

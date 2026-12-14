@@ -96,6 +96,7 @@ CBOR-encoded envelope `{v, type, id, ts, body}`, defined once in the shared Rust
 | `SignResponse` | phone → laptop | signature, or `denied` / `timeout` / `error` with reason |
 | `TotpRequest` / `TotpResponse` | laptop → phone / back | account id, origin / code, remaining validity |
 | `ImportKey` / `ImportResult` | laptop → phone / back | private key material, intended purpose / key id, protection level achieved |
+| `RotateKey` / `RotateResult` | laptop → phone / back | key to replace, optional algorithm and label / the new key, hosts the old key was used for |
 | `Ping` / `Pong` | both | liveness |
 
 Context fields sent by the laptop are claims of a possibly compromised machine. The phone displays them as "reported by laptop" unless it has verified them cryptographically (see SSH agent).
@@ -141,7 +142,7 @@ A loopback implementation exists for tests. Every request carries the transport 
 - **Setup and self-hosting:** `docs/ntfy.md`.
 - **Size:** requests stay under 4 KB. SSH sign data, SSHSIG blobs and OpenPGP digests all fit.
 - **Timeouts:** a request expires after 60 s over ntfy and 30 s over BLE; the phone refuses expired requests.
-- **Disabled over ntfy:** TOTP and key import. Both rely on proximity. TOTP accounts are also left out of key lists sent over ntfy, and the laptop refuses TOTP requests without a BLE session rather than send them.
+- **Disabled over ntfy:** TOTP, key import and rotation. They rely on proximity; the daemon never sends them over ntfy, and the phone refuses them there. TOTP accounts are also left out of key lists sent over ntfy, and the laptop refuses TOTP requests without a BLE session rather than send them.
 
 ## Android app
 
@@ -223,7 +224,7 @@ Import is a migration path: existing keys keep working from day one, and the app
 
 1. `nutus import ~/.ssh/id_ed25519 [--purpose ssh-auth|git-ssh]` parses the key on the laptop: OpenSSH `openssh-key-v1` (with bcrypt-pbkdf passphrase), PEM PKCS#1, PKCS#8 and SEC1. The passphrase is asked on the terminal.
 2. `nutus` sends `ImportKey` over an established **BLE** session only; import over ntfy is refused. No clipboard, no files, no QR for key material.
-3. The phone asks for biometric, imports the key and replies with the key id and the protection level it achieved.
+3. The phone checks the PKCS#8 (`protocol/vectors/import.json`), asks for biometric, imports the key and replies with the key id and the protection level it achieved. The Keystore stores each imported key with a certificate; the phone makes a minimal self-signed one with the key itself. Ed25519 goes to the Keystore in the RFC 8410 v1 form, which Android's BoringSSL requires.
 4. `nutus` zeroes its copy and offers to delete the file, warning that deletion on SSDs is not reliable and the old copy must be treated as possibly recoverable.
 
 ### Storage by key type
@@ -241,7 +242,7 @@ Import is a migration path: existing keys keep working from day one, and the app
 
 - Every key records `origin` (`generated` or `imported`) and its protection label; `nutus keys` and the app show both. Android key attestation also reports imported keys as imported.
 - The app counts, per imported key, the host fingerprints it has been used for.
-- `nutus rotate <key>` generates a new hardware key with the same purpose, prints the `authorized_keys` lines to add and the list of hosts seen, and marks the old key as retiring until the user deletes it.
+- `nutus rotate <key>` sends `RotateKey` over BLE only; after a biometric the phone generates a new hardware key (ECDSA P-256 in StrongBox when available, or Ed25519 on request) with the same purpose and protection, and marks the old key as retiring until the user deletes it. `nutus` prints the `authorized_keys` line to add and the hosts the old key was used for. `nutus keys` lists every key with its origin, protection and storage.
 
 ## Git signing
 

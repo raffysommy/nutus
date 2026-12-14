@@ -25,13 +25,22 @@ rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-ssh-key.workspace = true
+# `encryption`: passphrase-protected OpenSSH key files (`nutus import`).
+ssh-key = { workspace = true, features = ["encryption"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "signal", "fs"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
+# Key files (`nutus import`).
+ed25519-dalek.workspace = true
+p256.workspace = true
+p384.workspace = true
+p521.workspace = true
+rsa.workspace = true
+pem-rfc7468.workspace = true
+rpassword.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus.workspace = true
@@ -41,8 +50,6 @@ libc.workspace = true
 nutus-core = { workspace = true, features = ["test-vectors"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 tempfile.workspace = true
-ed25519-dalek.workspace = true
-p256.workspace = true
 signature.workspace = true
 
 [lints]

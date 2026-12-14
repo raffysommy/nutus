@@ -327,6 +327,50 @@ async fn daemon_falls_back_to_ntfy_after_two_seconds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn import_rotate_and_totp_are_never_sent_over_ntfy() {
+    use nutus::daemon::Fallback;
+    use nutus_core::msg::{ImportKey, Protection, Purpose, RotateKey};
+    let r = rig().await;
+    let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+    let (_st_tx, st_rx) = watch::channel(LinkStatus::default());
+    let fallback =
+        NtfyFallback::new(r.laptop.clone(), cmd_tx.clone(), Arc::new(|_, _| {})).unwrap();
+    let msgs = [
+        Message::ImportKey(ImportKey {
+            purpose: Purpose::SshAuth,
+            protection: Protection::Window,
+            label: "k".into(),
+            pkcs8: vec![0x30; 48],
+            created: None,
+        }),
+        Message::RotateKey(RotateKey {
+            key_id: vec![1; 16],
+            alg: None,
+            label: None,
+        }),
+        Message::TotpRequest(TotpRequest {
+            account_id: vec![1; 16],
+            origin: "https://example.com".into(),
+        }),
+    ];
+    for msg in msgs {
+        let (tx, rx) = oneshot::channel();
+        fallback.serve(
+            std::slice::from_ref(&r.target),
+            Command::Request {
+                msg,
+                limit: Duration::from_secs(5),
+                reply: tx,
+            },
+            st_rx.clone(),
+        );
+        let e = rx.await.unwrap().unwrap_err();
+        assert!(e.contains("never sent over ntfy"), "{e}");
+    }
+    assert!(r.ntfy.pushed.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn no_endpoint_is_a_clear_error() {
     let r = rig().await;
     let target = Target {

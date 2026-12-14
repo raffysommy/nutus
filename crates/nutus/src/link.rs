@@ -46,6 +46,8 @@ impl Default for Timing {
 
 /// A request from the local API.
 #[derive(Debug)]
+// A handful in flight at a time; boxing the message would only add noise.
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     /// Round trip to the phone.
     Ping {

@@ -12,8 +12,8 @@ use ciborium::value::Value;
 use super::types::{
     Alg, ContextField, Envelope, Failure, FailureStatus, Hello, HelloAck, ID_LEN, ImportKey,
     ImportResult, KeyInfo, KeyOrigin, Keys, LINK_KEY_LEN, ListKeys, Message, PROTOCOL_VERSION,
-    PairConfirm, PayloadKind, Protection, Purpose, SessionBind, SignPayload, SignRequest,
-    SignResponse, Storage, TotpRequest, TotpResponse,
+    PairConfirm, PayloadKind, Protection, Purpose, RotateKey, RotateResult, SessionBind,
+    SignPayload, SignRequest, SignResponse, Storage, TotpRequest, TotpResponse,
 };
 
 /// Largest encoded message: one Noise message (65535 bytes) minus its tag.
@@ -445,7 +445,28 @@ fn encode_body(msg: &Message) -> Result<Value> {
         }
         Message::SignResponse(SignResponse::Failure(f))
         | Message::TotpResponse(TotpResponse::Failure(f))
-        | Message::ImportResult(ImportResult::Failure(f)) => encode_failure(f),
+        | Message::ImportResult(ImportResult::Failure(f))
+        | Message::RotateResult(RotateResult::Failure(f)) => encode_failure(f),
+        Message::RotateKey(r) => {
+            check_len("rotate-key.0", &r.key_id, ID_LEN)?;
+            let mut m = MapWriter::new();
+            m.bytes(0, &r.key_id);
+            if let Some(a) = &r.alg {
+                m.text(1, a.as_str());
+            }
+            if let Some(l) = &r.label {
+                m.text(2, l);
+            }
+            m.finish()
+        }
+        Message::RotateResult(RotateResult::Rotated { key, hosts }) => {
+            let mut m = MapWriter::new();
+            m.put(0, encode_key_info(key)?);
+            if !hosts.is_empty() {
+                m.put(1, texts_value(hosts));
+            }
+            m.finish()
+        }
         Message::TotpRequest(t) => {
             check_len("totp-request.0", &t.account_id, ID_LEN)?;
             let mut m = MapWriter::new();
@@ -587,6 +608,26 @@ fn decode_body(type_id: u64, id: &[u8], body: &Value) -> Result<Message> {
                     key_id: r.fixed_bytes(0, ID_LEN)?,
                     storage: Storage::from_text(&r.text(1)?),
                     protection: Protection::from_text(&r.text(2)?),
+                })
+            }
+        }
+        50 => {
+            let r = MapReader::new("rotate-key", body)?;
+            Message::RotateKey(RotateKey {
+                key_id: r.fixed_bytes(0, ID_LEN)?,
+                alg: r.opt_text(1)?.map(|a| Alg::from_text(&a)),
+                label: r.opt_text(2)?,
+            })
+        }
+        51 => {
+            let r = MapReader::new("rotate-result", body)?;
+            if let Some(f) = decode_failure(&r)? {
+                Message::RotateResult(RotateResult::Failure(f))
+            } else {
+                let key = decode_key_info(r.req(0)?)?;
+                Message::RotateResult(RotateResult::Rotated {
+                    key,
+                    hosts: r.texts(1, r.opt_nonempty_array(1)?)?,
                 })
             }
         }

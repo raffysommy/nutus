@@ -38,6 +38,14 @@ pub enum NutusError {
     /// An ntfy message refused; the text starts with the `ntfy.md` code.
     #[error("{0}")]
     Ntfy(String),
+    #[error("{0}")]
+    Import(String),
+}
+
+impl From<nutus_core::keyimport::ImportError> for NutusError {
+    fn from(e: nutus_core::keyimport::ImportError) -> Self {
+        Self::Import(e.to_string())
+    }
 }
 
 impl From<nutus_core::ntfy::NtfyError> for NutusError {
@@ -907,6 +915,34 @@ pub fn git_window_secs() -> u64 {
 #[uniffi::export]
 pub fn sshsig_namespace_git() -> String {
     nutus_core::ssh::NAMESPACE_GIT.to_owned()
+}
+
+/// Checks an imported PKCS#8 key: its algorithm and public key (`keyimport`).
+#[uniffi::export]
+pub fn import_inspect(pkcs8: Vec<u8>) -> Result<nutus_core::keyimport::ImportedKey, NutusError> {
+    let pkcs8 = zeroize::Zeroizing::new(pkcs8);
+    Ok(nutus_core::keyimport::inspect_pkcs8(&pkcs8)?)
+}
+
+/// The PKCS#8 to hand the Keystore (Ed25519 as RFC 8410 v1).
+#[uniffi::export]
+pub fn import_canonical_pkcs8(pkcs8: Vec<u8>) -> Result<Vec<u8>, NutusError> {
+    let pkcs8 = zeroize::Zeroizing::new(pkcs8);
+    Ok(nutus_core::keyimport::canonical_pkcs8(&pkcs8)?.to_vec())
+}
+
+/// The self-signed certificate the Keystore stores with an imported key.
+#[uniffi::export]
+pub fn import_certificate(pkcs8: Vec<u8>) -> Result<Vec<u8>, NutusError> {
+    let pkcs8 = zeroize::Zeroizing::new(pkcs8);
+    Ok(nutus_core::keyimport::certificate(&pkcs8)?)
+}
+
+/// Signs with a wrapped Ed25519 key (PKCS#8), zeroizing the key afterwards.
+#[uniffi::export]
+pub fn import_ed25519_sign(pkcs8: Vec<u8>, message: Vec<u8>) -> Result<Vec<u8>, NutusError> {
+    let pkcs8 = zeroize::Zeroizing::new(pkcs8);
+    Ok(nutus_core::keyimport::ed25519_sign(&pkcs8, &message)?)
 }
 
 /// The pairing's `resp` topic on its ntfy server (`ntfy.md`).
