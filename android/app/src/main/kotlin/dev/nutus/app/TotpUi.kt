@@ -161,11 +161,24 @@ fun EnrolDialog(draft: TotpDraft, onDone: () -> Unit) {
                         { secretText = it },
                         label = { Text(stringResource(R.string.totp_secret)) },
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                        ),
                     )
                     OutlinedTextField(algText, { algText = it }, label = { Text(stringResource(R.string.totp_algorithm)) })
-                    OutlinedTextField(digitsText, { digitsText = it }, label = { Text(stringResource(R.string.totp_digits)) })
-                    OutlinedTextField(periodText, { periodText = it }, label = { Text(stringResource(R.string.totp_period)) })
+                    OutlinedTextField(
+                        digitsText,
+                        { digitsText = it },
+                        label = { Text(stringResource(R.string.totp_digits)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    OutlinedTextField(
+                        periodText,
+                        { periodText = it },
+                        label = { Text(stringResource(R.string.totp_period)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
                 } else {
                     Text(
                         stringResource(R.string.totp_params, algText, draft.digits, draft.period),
@@ -178,6 +191,8 @@ fun EnrolDialog(draft: TotpDraft, onDone: () -> Unit) {
                     label = { Text(stringResource(R.string.totp_origins)) },
                     supportingText = { Text(stringResource(R.string.totp_origins_hint)) },
                     minLines = 2,
+                    // Autocorrect turns "example.com" into "example. com".
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
