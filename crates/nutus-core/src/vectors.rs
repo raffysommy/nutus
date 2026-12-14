@@ -1943,6 +1943,633 @@ pub fn check_totp_json(json: &str) -> Result<usize> {
     Ok(checks)
 }
 
+// ---------------------------------------------------------------------------
+// SSH
+
+// Test-only key material (generated 2026-12-14), never used outside vectors.
+const SSH_ED25519_SEED: &str = "e4fa5dabb71e752e80276dc2dd8e8574b8d92835c2102fcc94041d4d7c503890";
+const SSH_P256_SCALAR: &str = "5de741db869e4e160102a8a6522addbef1ca98f2d79d30b6679725cfdca00ca6";
+const SSH_P384_SCALAR: &str = "c8434364d8f067f6f4817f9b5c3ed6fefdfc0a9bbc097cdf17d2d19a8c180acdd2d60be410f7bc5efb460bffd175d5a1";
+const SSH_RSA_P: &str = "fa595e0bf16914e3d332f64acb8867c44ab3e28a7c0644ba3249ec683920ec72c6be7e3f00e1741f43a67802f1a12307b1c18b61cba57f20787a3359c5f1a50cf53be07a517d31d4fbd48836e75d7545d3265157d8e856473dbf1c4f6ce6930271dd7a9791d513af947dc37a6cdff4c17fb6acbb2f72c8cbd70c2e9c4d9ecd59";
+const SSH_RSA_Q: &str = "f41c65ae4fc0c9d36267bd0cae700cb3e04acb37044d01e000b7eb72b77f46b534185c3e88d8fb9edcfc1a70ab9a594ba889693029496b5cc92a363b98710832460fce14903fd3d5c37709ee978a890816fb6f62dcdb6901cde8393777d2e03a4656d5204265f429e720a7a597a5c5fa8eedb7a5a1bb4a1af375e6f03ed910eb";
+const SSH_RSA_E: u32 = 65537;
+const SSH_P256_DER_R_HIGH: &str = "3046022100dc0d77e6987ca3de9d26002e8de72f9f804d77aa95b8678e13bd2d5213ebb601022100d6b1df062e5ce14bb8d4781580c1bfca13407a1dc974ff2a83efdc47e60635b4";
+const SSH_P256_DER_PLAIN: &str = "30450220145a29a579197cc6420da102f28c5be4d88567149440f9fd53d25b80c944f093022100aa6078da1cf702d8e33950e736edd81ba6bcaa27e44df62557ea6502c7be11cf";
+const SSH_P256_DER_S_SHORT: &str = "3045022100818fc0e8398bf6e65eaa7208149c6c2ab8c67c2b7f66859b7600dd18b73b507e022000ecf8e754bb899740ce443862bf13011385215775c580639abb9953c76b2689";
+const SSH_P384_DER: &str = "306502304c1b1589ceea0b237ac5e238d2be5e685a59a2c6c66d299acd1c92038b289b9ab397da383d9cfc97d1c85089ebe9bd120231009fdde1031edca8d8e8324892422faf0bf94c26009740e4fb0b4dfa26a446489b88779fb98829fe1da671603ee8ccf81a";
+const SSH_ED25519_RAW: &str = "97c8fc8b9d48456310c9fa377d721a548ba47a999e49d48258fdc5a9e03e01d17030ef0916ee930978af5983095cf37cebac9b7f2822de024fc973fec8ad5306";
+// SubjectPublicKeyInfo of the keys above, from Python's cryptography; the generator checks its own encoding against them.
+const SSH_ED25519_SPKI: &str =
+    "302a300506032b657003210038785647bff653249db48931be4e1044fb431bf685bc2cc7d65d2f0084cb50b7";
+const SSH_P256_SPKI: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200043feba7a2daa5e9115cea8458213f98483b231c25b692678b8328a6bfc862e7ea7d5e070bc54cfb70873bc254ae0e53cb6a375e867016a8e81605de1fbf4fef64";
+const SSH_P384_SPKI: &str = "3076301006072a8648ce3d020106052b81040022036200041f55683035e810d8855e4906c8c06e2edfbd8cde0e95017337930bba7630e1d1dff0cff39598c28e5a820d66f27603acd50bcb19e9fb098732deeee752fe2c134465c6bd451630ab2e482871288ef5f084b60d42c66894318cd00a43b920b5a3";
+const SSH_RSA_SPKI: &str = "30820122300d06092a864886f70d01010105000382010f003082010a0282010100eeb8f2d9643d4e2f1411cafa20774e4b5b046c5909bfa49e752ff3da0b5c54ccee91bbafacbf9e1f5b06b4ddd4fa63d52fe68e1d7266f3687d4a077625d59e2cd78ffd7daa590fd9356ced4593e54b0c3ade27bc68ef71f100fc87295d0e5a2fad6d9b6d38332b83ed602880ae4de037f6e9f4bacd9b4b79910a88caa469108e860817a71440c7df1be76dca38fa815bac4d4375f31135b92f697e78468c7e3fe43f3611bf93cde64ae7e7669d5108999812b5cfd541e98db21d91ae6e49dbe2d6dc2243bae72573e30f798c643564c295ef227938c9949bbcd93126fd8a3f96a1fbefc28c612131d1a01433a31ad39a012ff8a948b238fb4e6e491ccc0d10b30203010001";
+
+/// `protocol/vectors/ssh.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshFile {
+    pub format: u32,
+    pub description: String,
+    pub keys: Vec<SshKeyVector>,
+    pub signatures: Vec<SshSignatureVector>,
+    pub session_binds: Vec<SshBindVector>,
+    pub auth: Vec<SshAuthVector>,
+}
+
+/// A SubjectPublicKeyInfo (what the phone's `KeyInfo` carries) and its SSH
+/// forms; or the error code for a malformed one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshKeyVector {
+    pub name: String,
+    pub spki: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorized_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A Keystore signature (`raw`) turned into an SSH signature, which must
+/// verify over `message` with `key` (SSH wire format).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshSignatureVector {
+    pub name: String,
+    pub alg: String,
+    pub flags: u32,
+    pub raw: String,
+    pub key: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A `session-bind` message: the host key's fingerprint if its signature
+/// verifies, else the error code.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshBindVector {
+    pub name: String,
+    pub bind: SessionBind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// An `ssh` sign request checked against its key and bindings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshAuthVector {
+    pub name: String,
+    pub data: String,
+    pub key: String,
+    pub flags: u32,
+    pub binds: Vec<SessionBind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<SshAuthResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshAuthResult {
+    pub user: String,
+    /// Fingerprint of the verified destination; `null` when unknown.
+    pub destination: Option<String>,
+    /// Fingerprints of the hosts the agent was forwarded through.
+    pub hops: Vec<String>,
+}
+
+/// The test keys, as signers producing what the Keystore would return.
+enum TestKey {
+    Ed25519(ed25519_dalek::SigningKey),
+    P256(p256::ecdsa::SigningKey),
+    P384(p384::ecdsa::SigningKey),
+    Rsa(Box<rsa::PrivateKey>),
+}
+
+impl TestKey {
+    fn load(name: &str) -> Result<(Self, Vec<u8>)> {
+        let v = "ssh.json";
+        let (key, spki) = match name {
+            "ed25519" => (
+                Self::Ed25519(ed25519_dalek::SigningKey::from_bytes(&arr(
+                    v,
+                    name,
+                    SSH_ED25519_SEED,
+                )?)),
+                SSH_ED25519_SPKI,
+            ),
+            "p256" => (
+                Self::P256(
+                    p256::ecdsa::SigningKey::from_slice(&unhex(v, name, SSH_P256_SCALAR)?)
+                        .map_err(|e| fail(v, e))?,
+                ),
+                SSH_P256_SPKI,
+            ),
+            "p384" => (
+                Self::P384(
+                    p384::ecdsa::SigningKey::from_slice(&unhex(v, name, SSH_P384_SCALAR)?)
+                        .map_err(|e| fail(v, e))?,
+                ),
+                SSH_P384_SPKI,
+            ),
+            _ => {
+                let big = |h: &str| -> Result<rsa::BoxedUint> {
+                    let b = unhex(v, name, h)?;
+                    let bits = u32::try_from(b.len() * 8).map_err(|e| fail(v, e))?;
+                    rsa::BoxedUint::from_be_slice(&b, bits).map_err(|e| fail(v, format!("{e:?}")))
+                };
+                let e = rsa::BoxedUint::from(u64::from(SSH_RSA_E));
+                let k = rsa::PrivateKey::from_p_q(big(SSH_RSA_P)?, big(SSH_RSA_Q)?, e)
+                    .map_err(|e| fail(v, e))?;
+                (Self::Rsa(Box::new(k)), SSH_RSA_SPKI)
+            }
+        };
+        let blob = crate::ssh::key_blob(
+            &crate::ssh::key_from_spki(&unhex(v, name, spki)?).map_err(|e| fail(name, e))?,
+        );
+        Ok((key, blob))
+    }
+
+    fn alg(&self) -> Alg {
+        match self {
+            Self::Ed25519(_) => Alg::Ed25519,
+            Self::P256(_) => Alg::EcdsaP256,
+            Self::P384(_) => Alg::EcdsaP384,
+            Self::Rsa(_) => Alg::Rsa,
+        }
+    }
+
+    /// What the Keystore returns: DER ECDSA, raw Ed25519, raw PKCS#1 v1.5.
+    fn raw_sign(&self, msg: &[u8], flags: u32) -> Vec<u8> {
+        use signature::{SignatureEncoding, Signer};
+        match self {
+            Self::Ed25519(k) => k.sign(msg).to_bytes().to_vec(),
+            Self::P256(k) => {
+                let s: p256::ecdsa::Signature = k.sign(msg);
+                s.to_der().as_bytes().to_vec()
+            }
+            Self::P384(k) => {
+                let s: p384::ecdsa::Signature = k.sign(msg);
+                s.to_der().as_bytes().to_vec()
+            }
+            Self::Rsa(k) => {
+                if flags & crate::ssh::FLAG_RSA_SHA2_512 != 0 {
+                    rsa::pkcs1v15::SigningKey::<sha2::Sha512>::new((**k).clone())
+                        .sign(msg)
+                        .to_vec()
+                } else {
+                    rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new((**k).clone())
+                        .sign(msg)
+                        .to_vec()
+                }
+            }
+        }
+    }
+
+    fn ssh_sign(&self, msg: &[u8], flags: u32) -> Result<Vec<u8>> {
+        crate::ssh::ssh_signature(&self.alg(), &self.raw_sign(msg, flags), flags)
+            .map_err(|e| fail("ssh.json", e))
+    }
+}
+
+fn ssh_userauth(session_id: &[u8], user: &str, alg: &str, key: &[u8]) -> Vec<u8> {
+    use crate::ssh::put_string;
+    let mut d = Vec::new();
+    put_string(&mut d, session_id);
+    d.push(50);
+    put_string(&mut d, user.as_bytes());
+    put_string(&mut d, b"ssh-connection");
+    put_string(&mut d, b"publickey");
+    d.push(1);
+    put_string(&mut d, alg.as_bytes());
+    put_string(&mut d, key);
+    d
+}
+
+fn ssh_err<T>(r: std::result::Result<T, crate::ssh::SshError>) -> (Option<T>, Option<String>) {
+    match r {
+        Ok(t) => (Some(t), None),
+        Err(e) => (None, Some(e.code().to_owned())),
+    }
+}
+
+fn auth_result(c: crate::ssh::AuthCheck) -> SshAuthResult {
+    SshAuthResult {
+        user: c.user,
+        destination: c.destination.map(|h| h.fingerprint),
+        hops: c.hops.into_iter().map(|h| h.fingerprint).collect(),
+    }
+}
+
+/// Builds `ssh.json`.
+#[allow(clippy::too_many_lines)]
+pub fn generate_ssh() -> Result<SshFile> {
+    use crate::ssh;
+    let mut keys = Vec::new();
+    for (name, spki) in [
+        ("ed25519", SSH_ED25519_SPKI),
+        ("ecdsa-p256", SSH_P256_SPKI),
+        ("ecdsa-p384", SSH_P384_SPKI),
+        ("rsa-2048", SSH_RSA_SPKI),
+    ] {
+        let k = ssh::key_from_spki(&unhex(name, "spki", spki)?).map_err(|e| fail(name, e))?;
+        let blob = ssh::key_blob(&k);
+        keys.push(SshKeyVector {
+            name: name.into(),
+            spki: spki.into(),
+            fingerprint: Some(ssh::fingerprint(&blob)),
+            authorized_key: Some(ssh::authorized_key(&k, "nutus")),
+            blob: Some(hex::encode(blob)),
+            error: None,
+        });
+    }
+    let p256 = unhex("p256", "spki", SSH_P256_SPKI)?;
+    let mut bad_oid = p256.clone();
+    bad_oid[9] ^= 1; // the id-ecPublicKey OID
+    let mut bad_point = p256.clone();
+    bad_point[26] = 0x05; // not an uncompressed point
+    for (name, spki) in [
+        ("truncated", p256[..p256.len() - 1].to_vec()),
+        ("trailing-byte", [p256.as_slice(), &[0]].concat()),
+        ("unknown-algorithm", bad_oid),
+        ("bad-point", bad_point),
+    ] {
+        keys.push(SshKeyVector {
+            name: name.into(),
+            error: Some(
+                ssh::key_from_spki(&spki)
+                    .err()
+                    .ok_or_else(|| fail(name, "accepted"))?
+                    .code()
+                    .into(),
+            ),
+            spki: hex::encode(spki),
+            blob: None,
+            fingerprint: None,
+            authorized_key: None,
+        });
+    }
+
+    let (ed, ed_blob) = TestKey::load("ed25519")?;
+    let (p2, p2_blob) = TestKey::load("p256")?;
+    let (p3, p3_blob) = TestKey::load("p384")?;
+    let (rs, rs_blob) = TestKey::load("rsa")?;
+
+    let msg = b"nutus vector message".to_vec();
+    let mut signatures = Vec::new();
+    for (name, alg, raw, key, flags) in [
+        (
+            "ecdsa-p256/r-high",
+            Alg::EcdsaP256,
+            SSH_P256_DER_R_HIGH.to_owned(),
+            &p2_blob,
+            0,
+        ),
+        (
+            "ecdsa-p256/s-short",
+            Alg::EcdsaP256,
+            SSH_P256_DER_S_SHORT.to_owned(),
+            &p2_blob,
+            0,
+        ),
+        (
+            "ecdsa-p256/plain",
+            Alg::EcdsaP256,
+            SSH_P256_DER_PLAIN.to_owned(),
+            &p2_blob,
+            0,
+        ),
+        (
+            "ecdsa-p384",
+            Alg::EcdsaP384,
+            SSH_P384_DER.to_owned(),
+            &p3_blob,
+            0,
+        ),
+        (
+            "ed25519",
+            Alg::Ed25519,
+            SSH_ED25519_RAW.to_owned(),
+            &ed_blob,
+            0,
+        ),
+        (
+            "rsa-sha2-256",
+            Alg::Rsa,
+            hex::encode(rs.raw_sign(&msg, 2)),
+            &rs_blob,
+            2,
+        ),
+        (
+            "rsa-sha2-512",
+            Alg::Rsa,
+            hex::encode(rs.raw_sign(&msg, 4)),
+            &rs_blob,
+            4,
+        ),
+        (
+            "rsa-sha1-refused",
+            Alg::Rsa,
+            hex::encode(rs.raw_sign(&msg, 2)),
+            &rs_blob,
+            0,
+        ),
+        (
+            "ed25519-wrong-length",
+            Alg::Ed25519,
+            SSH_ED25519_RAW[..126].to_owned(),
+            &ed_blob,
+            0,
+        ),
+        (
+            "ecdsa-p256-not-der",
+            Alg::EcdsaP256,
+            SSH_ED25519_RAW.to_owned(),
+            &p2_blob,
+            0,
+        ),
+    ] {
+        let raw_b = unhex(name, "raw", &raw)?;
+        let (sig, error) = ssh_err(ssh::ssh_signature(&alg, &raw_b, flags));
+        if let Some(s) = &sig {
+            let k = ssh::parse_key(key).map_err(|e| fail(name, e))?;
+            ssh::verify(&k, &msg, s).map_err(|e| fail(name, e))?;
+        }
+        signatures.push(SshSignatureVector {
+            name: name.into(),
+            alg: alg.as_str().into(),
+            flags,
+            raw,
+            key: hex::encode(key),
+            message: hex::encode(&msg),
+            ssh_signature: sig.map(hex::encode),
+            error,
+        });
+    }
+
+    let sid = |l: &str| fixed_bytes(&format!("ssh/session/{l}"), 32);
+    let bind =
+        |host: &TestKey, blob: &[u8], s: &[u8], flags: u32, fwd: bool| -> Result<SessionBind> {
+            Ok(SessionBind {
+                host_key: blob.to_vec(),
+                session_id: s.to_vec(),
+                signature: host.ssh_sign(s, flags)?,
+                forwarded: fwd,
+            })
+        };
+    let mut tampered = bind(&ed, &ed_blob, &sid("a"), 0, false)?;
+    let last = tampered.signature.len() - 1;
+    tampered.signature[last] ^= 1;
+    let mut sha1 = bind(&rs, &rs_blob, &sid("a"), 2, false)?;
+    {
+        // Same signature bytes, labelled as SHA-1 "ssh-rsa".
+        let mut r = ssh::Reader::new(&sha1.signature);
+        let _ = r.string().map_err(|e| fail("sha1", e))?;
+        let body = r.string().map_err(|e| fail("sha1", e))?.to_vec();
+        let mut s = Vec::new();
+        ssh::put_string(&mut s, b"ssh-rsa");
+        ssh::put_string(&mut s, &body);
+        sha1.signature = s;
+    }
+    let mut other_key = bind(&ed, &ed_blob, &sid("a"), 0, false)?;
+    other_key.host_key.clone_from(&p2_blob);
+    let mut unknown_type = bind(&ed, &ed_blob, &sid("a"), 0, false)?;
+    unknown_type.host_key = {
+        let mut b = Vec::new();
+        ssh::put_string(&mut b, b"ssh-dss");
+        ssh::put_string(&mut b, &[1, 2, 3]);
+        b
+    };
+    let mut session_binds = Vec::new();
+    for (name, b) in [
+        ("ed25519", bind(&ed, &ed_blob, &sid("a"), 0, false)?),
+        ("ecdsa-p256", bind(&p2, &p2_blob, &sid("a"), 0, false)?),
+        (
+            "ecdsa-p384-forwarded",
+            bind(&p3, &p3_blob, &sid("b"), 0, true)?,
+        ),
+        ("rsa-sha2-256", bind(&rs, &rs_blob, &sid("a"), 2, false)?),
+        ("rsa-sha2-512", bind(&rs, &rs_blob, &sid("a"), 4, false)?),
+        ("tampered", tampered),
+        ("rsa-sha1-refused", sha1),
+        ("wrong-host-key", other_key),
+        ("unsupported-host-key", unknown_type),
+    ] {
+        let (fingerprint, error) = ssh_err(ssh::verify_session_bind(&b));
+        session_binds.push(SshBindVector {
+            name: name.into(),
+            bind: b,
+            fingerprint,
+            error,
+        });
+    }
+
+    // The phone's key is P-256 (RSA for the flags cases); hosts A (p384),
+    // B (ed25519), C (rsa).
+    let user = "alice";
+    let p256_alg = "ecdsa-sha2-nistp256";
+    let host_a = |s: &[u8], fwd| bind(&p3, &p3_blob, s, 0, fwd);
+    let host_b = |s: &[u8], fwd| bind(&ed, &ed_blob, s, 0, fwd);
+    let host_c = |s: &[u8], fwd| bind(&rs, &rs_blob, s, 4, fwd);
+    let (sa, sb, sc) = (sid("hop-a"), sid("hop-b"), sid("hop-c"));
+    let data = |s: &[u8]| ssh_userauth(s, user, p256_alg, &p2_blob);
+    let mut sshsig = b"SSHSIG".to_vec();
+    sshsig.extend_from_slice(&data(&sb));
+    type Case<'a> = (&'a str, Vec<u8>, Vec<u8>, u32, Vec<SessionBind>);
+    let mut cases: Vec<Case> = vec![
+        ("unbound", data(&sb), p2_blob.clone(), 0, vec![]),
+        (
+            "direct",
+            data(&sb),
+            p2_blob.clone(),
+            0,
+            vec![host_b(&sb, false)?],
+        ),
+        (
+            "forwarded-once",
+            data(&sb),
+            p2_blob.clone(),
+            0,
+            vec![host_a(&sa, true)?, host_b(&sb, false)?],
+        ),
+        (
+            "forwarded-twice",
+            data(&sc),
+            p2_blob.clone(),
+            0,
+            vec![host_a(&sa, true)?, host_b(&sb, true)?, host_c(&sc, false)?],
+        ),
+        (
+            "beyond-last-hop",
+            data(&sb),
+            p2_blob.clone(),
+            0,
+            vec![host_a(&sa, true)?],
+        ),
+        (
+            "session-mismatch",
+            data(&sa),
+            p2_blob.clone(),
+            0,
+            vec![host_b(&sb, false)?],
+        ),
+        (
+            "unforwarded-hop",
+            data(&sb),
+            p2_blob.clone(),
+            0,
+            vec![host_a(&sa, false)?, host_b(&sb, false)?],
+        ),
+        (
+            "bad-host-signature",
+            data(&sb),
+            p2_blob.clone(),
+            0,
+            vec![{
+                let mut b = host_b(&sb, false)?;
+                b.session_id.clone_from(&sa);
+                b
+            }],
+        ),
+        (
+            "other-key",
+            ssh_userauth(&sb, user, p256_alg, &p3_blob),
+            p2_blob.clone(),
+            0,
+            vec![],
+        ),
+        (
+            "wrong-alg",
+            ssh_userauth(&sb, user, "ssh-ed25519", &p2_blob),
+            p2_blob.clone(),
+            0,
+            vec![],
+        ),
+        (
+            "rsa-sha2-512",
+            ssh_userauth(&sb, user, "rsa-sha2-512", &rs_blob),
+            rs_blob.clone(),
+            4,
+            vec![],
+        ),
+        (
+            "rsa-flags-sha1",
+            ssh_userauth(&sb, user, "ssh-rsa", &rs_blob),
+            rs_blob.clone(),
+            0,
+            vec![],
+        ),
+        (
+            "rsa-flags-mismatch",
+            ssh_userauth(&sb, user, "rsa-sha2-256", &rs_blob),
+            rs_blob.clone(),
+            4,
+            vec![],
+        ),
+        ("sshsig", sshsig, p2_blob.clone(), 0, vec![]),
+        (
+            "trailing-data",
+            [data(&sb), vec![0]].concat(),
+            p2_blob.clone(),
+            0,
+            vec![],
+        ),
+    ];
+    cases.push(("empty", Vec::new(), p2_blob.clone(), 0, vec![]));
+    let auth = cases
+        .into_iter()
+        .map(|(name, data, key, flags, binds)| {
+            let (result, error) = ssh_err(ssh::check_auth(&data, &key, flags, &binds));
+            SshAuthVector {
+                name: name.into(),
+                data: hex::encode(&data),
+                key: hex::encode(&key),
+                flags,
+                binds,
+                result: result.map(auth_result),
+                error,
+            }
+        })
+        .collect();
+    Ok(SshFile {
+        format: FORMAT_VERSION,
+        description: "SSH: SubjectPublicKeyInfo to SSH keys and fingerprints, Keystore signatures to SSH signatures, session-bind host signatures, user-authentication checks with session bindings (protocol/ssh.md)".into(),
+        keys,
+        signatures,
+        session_binds,
+        auth,
+    })
+}
+
+/// Checks `ssh.json` against this implementation.
+pub fn check_ssh_json(json: &str) -> Result<usize> {
+    use crate::ssh;
+    let n = "ssh.json";
+    let file: SshFile = serde_json::from_str(json).map_err(|e| fail(n, e))?;
+    let mut checks = 0;
+    for v in &file.keys {
+        let name = v.name.as_str();
+        let got = match ssh::key_from_spki(&unhex(name, "spki", &v.spki)?) {
+            Ok(k) => {
+                let blob = ssh::key_blob(&k);
+                (
+                    Some(hex::encode(&blob)),
+                    Some(ssh::fingerprint(&blob)),
+                    Some(ssh::authorized_key(&k, "nutus")),
+                    None,
+                )
+            }
+            Err(e) => (None, None, None, Some(e.code().to_owned())),
+        };
+        if got
+            != (
+                v.blob.clone(),
+                v.fingerprint.clone(),
+                v.authorized_key.clone(),
+                v.error.clone(),
+            )
+        {
+            return Err(fail(name, format!("key: got {got:?}")));
+        }
+        checks += 1;
+    }
+    for v in &file.signatures {
+        let name = v.name.as_str();
+        let raw = unhex(name, "raw", &v.raw)?;
+        let (sig, error) = ssh_err(ssh::ssh_signature(&Alg::from_text(&v.alg), &raw, v.flags));
+        if (sig.clone().map(hex::encode), error) != (v.ssh_signature.clone(), v.error.clone()) {
+            return Err(fail(name, "signature conversion differs"));
+        }
+        if let Some(s) = sig {
+            let k = ssh::parse_key(&unhex(name, "key", &v.key)?).map_err(|e| fail(name, e))?;
+            ssh::verify(&k, &unhex(name, "message", &v.message)?, &s).map_err(|e| fail(name, e))?;
+        }
+        checks += 1;
+    }
+    for v in &file.session_binds {
+        if ssh_err(ssh::verify_session_bind(&v.bind)) != (v.fingerprint.clone(), v.error.clone()) {
+            return Err(fail(&v.name, "session-bind result differs"));
+        }
+        checks += 1;
+    }
+    for v in &file.auth {
+        let name = v.name.as_str();
+        let data = unhex(name, "data", &v.data)?;
+        let key = unhex(name, "key", &v.key)?;
+        let (r, e) = ssh_err(ssh::check_auth(&data, &key, v.flags, &v.binds));
+        if (r.map(auth_result), e) != (v.result.clone(), v.error.clone()) {
+            return Err(fail(name, "auth check differs"));
+        }
+        checks += 1;
+    }
+    Ok(checks)
+}
+
 /// Every vector file: (file name, generated JSON).
 pub fn generate_all() -> Result<Vec<(&'static str, String)>> {
     fn pretty<T: Serialize>(t: &T) -> Result<String> {
@@ -1957,6 +2584,7 @@ pub fn generate_all() -> Result<Vec<(&'static str, String)>> {
         ("handshake-oneway.json", pretty(&generate_oneway()?)?),
         ("ble.json", pretty(&generate_ble()?)?),
         ("totp.json", pretty(&generate_totp()?)?),
+        ("ssh.json", pretty(&generate_ssh()?)?),
     ])
 }
 
@@ -1968,6 +2596,8 @@ pub fn check_file(name: &str, json: &str) -> Result<usize> {
         check_ble_json(json)
     } else if name == "totp.json" {
         check_totp_json(json)
+    } else if name == "ssh.json" {
+        check_ssh_json(json)
     } else {
         check_handshake_json(json)
     }

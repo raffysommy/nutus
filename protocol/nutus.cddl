@@ -142,7 +142,9 @@ session-bind = {
   3 => bool,                 ; forwarded
 }
 
-sign-response = { 0 => bstr } / failure    ; signature, SSH or raw per key type
+; ssh and sshsig payloads: the SSH signature (string alg, string blob,
+; protocol/ssh.md); openpgp: raw (DER ECDSA, raw Ed25519 or PKCS#1 v1.5).
+sign-response = { 0 => bstr } / failure
 
 totp-request = {
   0 => key-id,               ; account

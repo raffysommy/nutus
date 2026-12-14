@@ -13,6 +13,7 @@ pub mod ble;
 pub mod hybrid;
 pub mod msg;
 pub mod policy;
+pub mod ssh;
 pub mod totp;
 #[cfg(feature = "test-vectors")]
 pub mod vectors;

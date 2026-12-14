@@ -201,7 +201,7 @@ async fn connection(
 }
 
 /// Sends a message to the phone and waits for its response.
-async fn ask(
+pub(crate) async fn ask(
     commands: &mpsc::Sender<Command>,
     msg: Message,
     limit: Duration,

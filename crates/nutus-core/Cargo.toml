@@ -11,7 +11,7 @@ publish.workspace = true
 default = []
 # Deterministic constructors (fixed ephemerals, fixed KEM randomness) and the
 # vector runner. Never enabled in release builds of the app or the daemon.
-test-vectors = ["dep:serde_json", "dep:sha1"]
+test-vectors = ["dep:serde_json", "dep:sha1", "dep:ed25519-dalek", "dep:p256", "dep:p384", "dep:rsa"]
 # UniFFI derives on the public message types, for nutus-ffi.
 uniffi = ["dep:uniffi"]
 
@@ -25,8 +25,14 @@ libcrux-ml-kem.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
+p256 = { workspace = true, optional = true }
+p384 = { workspace = true, optional = true }
+rsa = { workspace = true, optional = true }
 sha2.workspace = true
 snow.workspace = true
+signature.workspace = true
+ssh-key.workspace = true
 thiserror.workspace = true
 uniffi = { workspace = true, optional = true }
 zeroize.workspace = true

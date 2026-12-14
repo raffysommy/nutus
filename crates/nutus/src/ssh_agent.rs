@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The SSH agent (draft-miller-ssh-agent): lists the phone's `ssh-auth`
+//! keys and forwards sign requests to the phone with the connection's
+//! `session-bind@openssh.com` bindings (`protocol/ssh.md`). Adding,
+//! removing and locking keys are refused: the keys live on the phone.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use nutus_core::msg::{
+    ContextField, FailureStatus, KeyInfo, ListKeys, Message, PayloadKind, Purpose, SessionBind,
+    SignPayload, SignRequest, SignResponse,
+};
+use nutus_core::ssh::{self, Reader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, watch};
+
+use crate::api::{REQUEST_LIMIT, ask};
+use crate::link::{Command, LinkStatus};
+
+const SSH_AGENT_FAILURE: u8 = 5;
+const SSH_AGENT_SUCCESS: u8 = 6;
+const SSH_AGENTC_REQUEST_IDENTITIES: u8 = 11;
+const SSH_AGENT_IDENTITIES_ANSWER: u8 = 12;
+const SSH_AGENTC_SIGN_REQUEST: u8 = 13;
+const SSH_AGENT_SIGN_RESPONSE: u8 = 14;
+const SSH_AGENTC_EXTENSION: u8 = 27;
+
+/// Largest agent message accepted (OpenSSH uses 256 KiB).
+const MAX_MESSAGE: usize = 256 * 1024;
+/// Bindings kept per connection (OpenSSH keeps 16).
+const MAX_BINDS: usize = 16;
+/// How long a signature may wait: the phone may ask its user first.
+pub const SIGN_LIMIT: Duration = Duration::from_secs(60);
+/// How long listing waits for the phone before using the cache.
+const LIST_LIMIT: Duration = Duration::from_secs(3);
+
+/// The agent socket next to the API socket.
+#[must_use]
+pub fn socket(paths: &crate::store::Paths) -> PathBuf {
+    paths.runtime.join("agent.sock")
+}
+
+/// The phone's `ssh-auth` keys, kept on disk so that listing works while
+/// the phone is away (public data only).
+#[derive(Clone, Debug)]
+pub struct KeyCache {
+    path: Option<PathBuf>,
+    keys: Arc<Mutex<Vec<KeyInfo>>>,
+}
+
+impl KeyCache {
+    /// Loads the cache from `path` (missing or unreadable: empty).
+    #[must_use]
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let keys = path
+            .as_deref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice::<Vec<KeyInfo>>(&b).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            keys: Arc::new(Mutex::new(keys)),
+        }
+    }
+
+    fn get(&self) -> Vec<KeyInfo> {
+        self.keys.lock().map(|k| k.clone()).unwrap_or_default()
+    }
+
+    fn set(&self, keys: Vec<KeyInfo>) {
+        if let Some(p) = &self.path
+            && let Ok(json) = serde_json::to_vec_pretty(&keys)
+        {
+            let tmp = p.with_extension("tmp");
+            if let Err(e) = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, p)) {
+                tracing::warn!("cannot save the key cache {}: {e}", p.display());
+            }
+        }
+        if let Ok(mut k) = self.keys.lock() {
+            *k = keys;
+        }
+    }
+}
+
+/// An `ssh-auth` key with its SSH form.
+struct AgentKey {
+    info: KeyInfo,
+    blob: Vec<u8>,
+    key: ssh_key::public::KeyData,
+}
+
+fn agent_keys(keys: &[KeyInfo]) -> Vec<AgentKey> {
+    keys.iter()
+        .filter(|k| k.purpose == Purpose::SshAuth && !k.retiring)
+        .filter_map(|k| {
+            let key = ssh::key_from_spki(k.public_key.as_deref()?).ok()?;
+            Some(AgentKey {
+                blob: ssh::key_blob(&key),
+                key,
+                info: k.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Binds the agent socket (mode 0600 in a 0700 directory).
+pub fn bind(path: &Path) -> std::io::Result<UnixListener> {
+    let l = crate::api::bind(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(l)
+}
+
+/// Serves agent clients until the listener fails.
+pub async fn serve(
+    listener: UnixListener,
+    commands: mpsc::Sender<Command>,
+    status: watch::Receiver<LinkStatus>,
+    cache: KeyCache,
+) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let ctx = Ctx {
+            commands: commands.clone(),
+            status: status.clone(),
+            cache: cache.clone(),
+        };
+        tokio::spawn(async move {
+            if let Err(e) = connection(stream, ctx).await {
+                tracing::debug!("agent client: {e}");
+            }
+        });
+    }
+}
+
+struct Ctx {
+    commands: mpsc::Sender<Command>,
+    status: watch::Receiver<LinkStatus>,
+    cache: KeyCache,
+}
+
+/// State of one agent connection.
+#[derive(Default)]
+struct Conn {
+    binds: Vec<SessionBind>,
+    /// A binding failed to verify: refuse to sign on this connection.
+    tainted: bool,
+    client: Option<String>,
+}
+
+async fn connection(mut stream: UnixStream, ctx: Ctx) -> std::io::Result<()> {
+    let mut conn = Conn {
+        client: client_name(&stream),
+        ..Conn::default()
+    };
+    loop {
+        let mut len = [0u8; 4];
+        match stream.read_exact(&mut len).await {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        let len = u32::from_be_bytes(len) as usize;
+        if len == 0 || len > MAX_MESSAGE {
+            return Err(std::io::Error::other(format!("bad message length {len}")));
+        }
+        let mut msg = vec![0u8; len];
+        stream.read_exact(&mut msg).await?;
+        let reply = handle(&ctx, &mut conn, &msg).await;
+        let mut out = Vec::with_capacity(reply.len() + 4);
+        out.extend_from_slice(&u32::try_from(reply.len()).unwrap_or(0).to_be_bytes());
+        out.extend_from_slice(&reply);
+        stream.write_all(&out).await?;
+    }
+}
+
+/// The agent client's process name (reported context), where the OS says.
+fn client_name(stream: &UnixStream) -> Option<String> {
+    let pid = stream.peer_cred().ok()?.pid()?;
+    #[cfg(target_os = "linux")]
+    {
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+        Some(format!("{} (pid {pid})", comm.trim()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Some(format!("pid {pid}"))
+    }
+}
+
+async fn handle(ctx: &Ctx, conn: &mut Conn, msg: &[u8]) -> Vec<u8> {
+    let failure = vec![SSH_AGENT_FAILURE];
+    let (&kind, body) = msg.split_first().unwrap_or((&0, &[]));
+    match kind {
+        SSH_AGENTC_REQUEST_IDENTITIES => identities(ctx).await,
+        SSH_AGENTC_SIGN_REQUEST => match sign(ctx, conn, body).await {
+            Ok(sig) => {
+                let mut out = vec![SSH_AGENT_SIGN_RESPONSE];
+                ssh::put_string(&mut out, &sig);
+                out
+            }
+            Err(e) => {
+                tracing::warn!("ssh signature refused: {e}");
+                failure
+            }
+        },
+        SSH_AGENTC_EXTENSION => match extension(conn, body) {
+            Ok(()) => vec![SSH_AGENT_SUCCESS],
+            Err(e) => {
+                tracing::debug!("agent extension: {e}");
+                failure
+            }
+        },
+        _ => failure,
+    }
+}
+
+/// Current keys: from the phone when it answers quickly, else the cache.
+async fn keys(ctx: &Ctx) -> Vec<AgentKey> {
+    if ctx.status.borrow().connected {
+        let list = Message::ListKeys(ListKeys {
+            purpose: Some(Purpose::SshAuth),
+        });
+        match ask(&ctx.commands, list, LIST_LIMIT).await {
+            Ok(Message::Keys(k)) => {
+                let keys: Vec<_> = k
+                    .keys
+                    .into_iter()
+                    .filter(|k| k.purpose == Purpose::SshAuth)
+                    .collect();
+                ctx.cache.set(keys);
+            }
+            Ok(other) => tracing::debug!("unexpected response type {}", other.type_id()),
+            Err(e) => tracing::debug!("listing keys: {e}; using the cache"),
+        }
+    }
+    agent_keys(&ctx.cache.get())
+}
+
+async fn identities(ctx: &Ctx) -> Vec<u8> {
+    let keys = keys(ctx).await;
+    let mut out = vec![SSH_AGENT_IDENTITIES_ANSWER];
+    out.extend_from_slice(&u32::try_from(keys.len()).unwrap_or(0).to_be_bytes());
+    for k in &keys {
+        ssh::put_string(&mut out, &k.blob);
+        ssh::put_string(&mut out, format!("{} (nutus)", k.info.label).as_bytes());
+    }
+    out
+}
+
+async fn sign(ctx: &Ctx, conn: &Conn, body: &[u8]) -> Result<Vec<u8>, String> {
+    let mut r = Reader::new(body);
+    let blob = r.string().map_err(|e| e.to_string())?;
+    let data = r.string().map_err(|e| e.to_string())?;
+    let flags = r.u32().map_err(|e| e.to_string())?;
+    r.finish().map_err(|e| e.to_string())?;
+    if conn.tainted {
+        return Err("a host binding on this connection did not verify".into());
+    }
+    if data.starts_with(ssh::SSHSIG_MAGIC) {
+        return Err("SSHSIG signing is not available yet".into());
+    }
+    // The cache suffices: the phone checks the key id and purpose anyway.
+    let mut cached = agent_keys(&ctx.cache.get());
+    if !cached.iter().any(|k| k.blob == blob) {
+        cached = keys(ctx).await;
+    }
+    let key = cached
+        .into_iter()
+        .find(|k| k.blob == blob)
+        .ok_or("not a key of the phone")?;
+    // Check locally what the phone will check, for a clear error here.
+    let check = ssh::check_auth(data, &key.blob, flags, &conn.binds).map_err(|e| e.to_string())?;
+    match &check.destination {
+        Some(h) => tracing::info!(
+            key = key.info.label,
+            host = h.fingerprint,
+            hops = check.hops.len(),
+            "asking the phone to sign"
+        ),
+        None => tracing::info!(
+            key = key.info.label,
+            hops = check.hops.len(),
+            "asking the phone to sign (destination unknown)"
+        ),
+    }
+    if !ctx.status.borrow().connected {
+        return Err(format!("phone not connected (key {})", key.info.label));
+    }
+    let reported = conn
+        .client
+        .as_ref()
+        .map(|c| {
+            vec![ContextField {
+                name: "client".into(),
+                value: c.clone(),
+            }]
+        })
+        .unwrap_or_default();
+    let req = SignRequest {
+        key_id: key.info.key_id.clone(),
+        purpose: Purpose::SshAuth,
+        payload: SignPayload {
+            kind: PayloadKind::Ssh,
+            data: data.to_vec(),
+            hash_alg: None,
+        },
+        flags,
+        session_binds: conn.binds.clone(),
+        reported,
+    };
+    match ask(&ctx.commands, Message::SignRequest(req), SIGN_LIMIT).await? {
+        Message::SignResponse(SignResponse::Signature { signature }) => {
+            ssh::verify(&key.key, data, &signature)
+                .map_err(|e| format!("the phone's signature does not verify: {e}"))?;
+            Ok(signature)
+        }
+        Message::SignResponse(SignResponse::Failure(f)) => {
+            let what = match f.status {
+                FailureStatus::Denied => "declined on the phone",
+                FailureStatus::Timeout => "not approved on the phone in time",
+                _ => "the phone could not sign",
+            };
+            Err(match f.reason {
+                Some(r) => format!("{what}: {r}"),
+                None => what.to_owned(),
+            })
+        }
+        other => Err(format!("unexpected response type {}", other.type_id())),
+    }
+}
+
+fn extension(conn: &mut Conn, body: &[u8]) -> Result<(), String> {
+    let mut r = Reader::new(body);
+    let name = r.string().map_err(|e| e.to_string())?;
+    if name != b"session-bind@openssh.com" {
+        return Err(format!(
+            "unsupported extension {}",
+            String::from_utf8_lossy(name)
+        ));
+    }
+    let bind = SessionBind {
+        host_key: r.string().map_err(|e| e.to_string())?.to_vec(),
+        session_id: r.string().map_err(|e| e.to_string())?.to_vec(),
+        signature: r.string().map_err(|e| e.to_string())?.to_vec(),
+        forwarded: r.bool().map_err(|e| e.to_string())?,
+    };
+    r.finish().map_err(|e| e.to_string())?;
+    if conn.binds.len() >= MAX_BINDS {
+        conn.tainted = true;
+        return Err("too many session bindings".into());
+    }
+    match ssh::verify_session_bind(&bind) {
+        Ok(fp) => {
+            tracing::debug!(host = fp, forwarded = bind.forwarded, "session bound");
+            conn.binds.push(bind);
+            Ok(())
+        }
+        Err(e) => {
+            conn.tainted = true;
+            Err(format!("session-bind: {e}"))
+        }
+    }
+}
+
+/// Keeps the cache fresh while the phone is connected (listing on every
+/// connection change).
+pub async fn refresh_on_connect(
+    commands: mpsc::Sender<Command>,
+    mut status: watch::Receiver<LinkStatus>,
+    cache: KeyCache,
+) {
+    loop {
+        if status.borrow_and_update().connected {
+            let list = Message::ListKeys(ListKeys {
+                purpose: Some(Purpose::SshAuth),
+            });
+            if let Ok(Message::Keys(k)) = ask(&commands, list, REQUEST_LIMIT).await {
+                cache.set(
+                    k.keys
+                        .into_iter()
+                        .filter(|k| k.purpose == Purpose::SshAuth)
+                        .collect(),
+                );
+            }
+        }
+        if status.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Lists an agent's identities: (key blob, comment).
+pub async fn client_list(path: &Path) -> std::io::Result<Vec<(Vec<u8>, String)>> {
+    let mut s = UnixStream::connect(path).await.map_err(|e| {
+        std::io::Error::new(
+            e.kind(),
+            format!(
+                "cannot reach the agent at {} ({e}); is `nutus daemon` running?",
+                path.display()
+            ),
+        )
+    })?;
+    s.write_all(&[0, 0, 0, 1, SSH_AGENTC_REQUEST_IDENTITIES])
+        .await?;
+    let mut len = [0u8; 4];
+    s.read_exact(&mut len).await?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len == 0 || len > MAX_MESSAGE {
+        return Err(std::io::Error::other("bad agent answer"));
+    }
+    let mut msg = vec![0u8; len];
+    s.read_exact(&mut msg).await?;
+    let bad = |_| std::io::Error::other("bad agent answer");
+    let mut r = Reader::new(&msg);
+    if r.u8().map_err(bad)? != SSH_AGENT_IDENTITIES_ANSWER {
+        return Err(std::io::Error::other("the agent refused to list keys"));
+    }
+    let n = r.u32().map_err(bad)?;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let blob = r.string().map_err(bad)?.to_vec();
+        let comment = String::from_utf8_lossy(r.string().map_err(bad)?).into_owned();
+        out.push((blob, comment));
+    }
+    Ok(out)
+}

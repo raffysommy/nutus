@@ -1,3 +1,4 @@
 cbor2==6.3.0
+cryptography==51.0.1
 kyber-py==1.2.0
 noiseprotocol==0.3.1

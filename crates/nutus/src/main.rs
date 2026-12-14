@@ -68,6 +68,11 @@ enum Cmd {
     List,
     /// Forget a paired phone (by name or id prefix).
     Unpair { phone: String },
+    /// SSH keys on the phone.
+    Ssh {
+        #[command(subcommand)]
+        cmd: SshCmd,
+    },
     /// TOTP codes from the phone.
     Totp {
         #[command(subcommand)]
@@ -91,6 +96,13 @@ enum Cmd {
         #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
         _browser_args: Vec<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum SshCmd {
+    /// Print the phone's SSH keys as `authorized_keys` lines (through the
+    /// agent; cached keys while the phone is away).
+    Keys,
 }
 
 #[derive(Debug, Subcommand)]
@@ -184,6 +196,9 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
             } else {
                 println!("no phone connected");
             }
+            let agent = nutus::ssh_agent::socket(&paths);
+            println!("SSH agent: export SSH_AUTH_SOCK={}", agent.display());
+            println!("  or in ~/.ssh/config: IdentityAgent {}", agent.display());
             Ok(())
         }
         Cmd::List => {
@@ -202,6 +217,17 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
             Ok(())
         }
         Cmd::Totp { cmd } => totp(&paths, cmd).await,
+        Cmd::Ssh { cmd: SshCmd::Keys } => {
+            let keys = nutus::ssh_agent::client_list(&nutus::ssh_agent::socket(&paths)).await?;
+            if keys.is_empty() {
+                println!("no SSH keys on the phone; create one in the app");
+            }
+            for (blob, comment) in keys {
+                let key = nutus_core::ssh::parse_key(&blob).map_err(|e| e.to_string())?;
+                println!("{}", nutus_core::ssh::authorized_key(&key, &comment));
+            }
+            Ok(())
+        }
         Cmd::SetupBrowser { remove, chrome_ids } => setup_browser(remove, &chrome_ids),
         // Messages go to the browser on stdout: nothing else may be printed there.
         Cmd::NativeHost { .. } => Ok(nutus::native_host::run(&paths.socket()).await?),
@@ -385,6 +411,12 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
     let phone = paired.pairing.phone_name.clone();
     blocking(move || store.add_pairing(paired.pairing, &paired.secrets)).await??;
     println!("Paired with {phone}. Start `nutus daemon` (or restart it) to connect.");
+    #[cfg(target_os = "linux")]
+    println!(
+        "Tip: if the adapter had classic Bluetooth (BR/EDR) on while pairing, BlueZ may later \
+         try classic connections to the phone; pairing over LE only avoids it \
+         (docs/linux-bluetooth.md)."
+    );
     Ok(())
 }
 
@@ -400,6 +432,19 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
     let connector = ble::BleConnector::new().await?;
     let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
     let (st_tx, st_rx) = watch::channel(LinkStatus::default());
+    let agent_listener = nutus::ssh_agent::bind(&nutus::ssh_agent::socket(store.paths()))?;
+    let cache = nutus::ssh_agent::KeyCache::load(Some(store.paths().config.join("ssh-keys.json")));
+    tokio::spawn(nutus::ssh_agent::serve(
+        agent_listener,
+        cmd_tx.clone(),
+        st_rx.clone(),
+        cache.clone(),
+    ));
+    tokio::spawn(nutus::ssh_agent::refresh_on_connect(
+        cmd_tx.clone(),
+        st_rx.clone(),
+        cache,
+    ));
     tokio::spawn(api::serve(listener, cmd_tx, st_rx));
 
     let store = std::sync::Mutex::new(store);
@@ -441,7 +486,9 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
         ) => {}
         r = tokio::signal::ctrl_c() => r?,
     }
-    let _ = std::fs::remove_file(store.lock().map_err(|_| "lock")?.paths().socket());
+    let paths = store.lock().map_err(|_| "lock")?.paths().clone();
+    let _ = std::fs::remove_file(paths.socket());
+    let _ = std::fs::remove_file(nutus::ssh_agent::socket(&paths));
     Ok(())
 }
 

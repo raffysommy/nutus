@@ -33,6 +33,12 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sha1 = "=0.11.0"
 sha2 = "=0.11.3"
+ed25519-dalek = { version = "=3.0.0", default-features = false }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
+p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
+rsa = { version = "=0.10.0", default-features = false, features = ["std"] }
+signature = { version = "=3.0.0", default-features = false }
+ssh-key = { version = "=0.7.0", default-features = false, features = ["std", "alloc", "ecdsa", "ed25519", "p256", "p384", "p521", "rsa"] }
 tempfile = "=3.27.0"
 snow = { version = "=0.10.3", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom", "std"] }
 thiserror = "=2.0.21"

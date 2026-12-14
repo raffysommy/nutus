@@ -13,6 +13,7 @@ phone exchange. Code follows it, not the other way round.
 | `vectors/handshake-oneway.json` | ntfy request and response: `Noise_Kpsk0` + ML-KEM-768 |
 | `vectors/ble.json` | BLE link layer: fragmentation, reassembly errors, advertising tags (`ble.md`) |
 | `vectors/totp.json` | TOTP: HMAC and truncation (RFC 4226/6238), code timing, `otpauth` URIs, origin normalisation |
+| `vectors/ssh.json` | SSH (`ssh.md`): keys from SubjectPublicKeyInfo, fingerprints, Keystore signatures in SSH form, `session-bind` verification, user-authentication checks |
 
 ## Changing a message
 
@@ -108,6 +109,16 @@ adv_tags, pairing_adv_tags}`:
 The phone computes the HMAC in its Keystore; the vectors check the rest of
 the computation on both sides and the parsing it relies on.
 
+`ssh.json`: `{format, description, keys, signatures, session_binds, auth}`;
+every result is either the expected value or an `error` code (`ssh.md`):
+
+| Field | Meaning |
+|---|---|
+| `keys` | `{name, spki, blob, fingerprint, authorized_key}`: a DER SubjectPublicKeyInfo, its SSH wire form, `SHA256:` fingerprint and `authorized_keys` line (comment `nutus`) |
+| `signatures` | `{name, alg, flags, raw, key, message, ssh_signature}`: what the Keystore returns (DER ECDSA, raw Ed25519, raw PKCS#1 v1.5) in SSH form, which verifies over `message` with `key` |
+| `session_binds` | `{name, bind, fingerprint}`: the host key's fingerprint when the host signature over the session identifier verifies |
+| `auth` | `{name, data, key, flags, binds, result}`: an agent sign request checked against its key and the connection's bindings; `result` is `{user, destination, hops}` with fingerprints |
+
 ## Who checks the vectors
 
 | Checker | Where |
@@ -115,4 +126,4 @@ the computation on both sides and the parsing it relies on.
 | `crates/nutus-core/tests/vectors.rs` | Rust, both roles |
 | `android/core` JVM tests | Kotlin through UniFFI (host library), phone role, plus the Rust runner |
 | `android/core` instrumented tests and the debug app's spike screen | the same, on the phone (arm64-v8a) |
-| `scripts/verify-vectors.py` | independent implementations: cbor2, cddl-rs, kyber-py, noiseprotocol, Python's hmac/base64/urllib |
+| `scripts/verify-vectors.py` | independent implementations: cbor2, cddl-rs, kyber-py, noiseprotocol, cryptography, Python's hmac/base64/urllib |
