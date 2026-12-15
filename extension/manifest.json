@@ -3,6 +3,12 @@
   "name": "nutus",
   "version": "0.2.0",
   "description": "Fills TOTP codes from your phone on the sites you allow.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5BFrMkxeR5yPmvK8oyrWKOnKY3EWtU4qcHf94dsTF/d547qhl9zKHQAhYbUadyDLZ+Wkj+sLtnUKF6+3MqUGkY3ajb58Znnk8oanDJq7RXbp54fp2dLAdxAbFLvaSmnnCqCC0kXb/Ag0FzMjkS9tTv45M2Ox9sdJF2KPnYNoxDdxdyekLcHNHZhI2F4uvhLaPHUHj1RlFkggU/9ZGhuOK/8sJyAVCLsWubrnFwG9FkOZ4buGzu79cXnGZIkPDRQMWt6aqxqfvVorFQOUv6jRgs5ld2Kmw2Qy2TOj4qIjKSuUbXsiKAOOctUjpHRNN6cDztwjF0mUIs5fbgH3YlMYNwIDAQAB",
   "background": {
     "service_worker": "background.js",
@@ -13,7 +19,12 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "nutus"
+    "default_title": "nutus",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png"
+    }
   },
   "permissions": [
     "nativeMessaging",

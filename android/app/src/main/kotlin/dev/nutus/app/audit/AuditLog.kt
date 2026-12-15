@@ -41,7 +41,7 @@ class AuditLog(private val context: Context) {
             nm.notify(
                 NOTIFICATION_ID,
                 Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                    .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
                     .setContentTitle(context.getString(R.string.totp_given_title, e.account))
                     .setContentText(context.getString(R.string.totp_given_text, e.laptop, e.origin))
                     .setAutoCancel(true)
@@ -70,7 +70,7 @@ class AuditLog(private val context: Context) {
             nm.notify(
                 NOTIFICATION_ID,
                 Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                    .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
                     .apply {
                         if (e.namespace != null) {
                             setContentTitle(context.getString(R.string.git_signed_title, e.key))
@@ -107,6 +107,16 @@ class AuditLog(private val context: Context) {
             file.writeText(lines.drop(lines.size / 2).joinToString("\n", postfix = "\n"))
         }
         file.appendText(line.toString() + "\n")
+    }
+
+    /** Every entry, oldest first, as one JSON array. */
+    @Synchronized
+    fun export(out: java.io.OutputStream) {
+        val all = JSONArray()
+        if (file.exists()) {
+            file.forEachLine { line -> runCatching { JSONObject(line) }.getOrNull()?.let { all.put(it) } }
+        }
+        out.write(all.toString(2).toByteArray())
     }
 
     /** The newest entries, newest first. */

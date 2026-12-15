@@ -3,6 +3,7 @@ package dev.nutus.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -14,34 +15,34 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -49,11 +50,19 @@ import dev.nutus.app.service.Nutus
 import dev.nutus.app.service.NutusService
 import dev.nutus.app.service.PairingUi
 import dev.nutus.app.service.UiState
+import dev.nutus.app.ui.Banner
+import dev.nutus.app.ui.NutusTheme
 import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.parseOtpauth
 import dev.nutus.core.proto.Alg
-import java.text.DateFormat
-import java.util.Date
+
+/** The four tabs. */
+enum class Tab(val label: Int, val title: Int, val icon: Int) {
+    Home(R.string.tab_home, R.string.app_name, R.drawable.ic_tab_home),
+    Keys(R.string.tab_keys, R.string.tab_keys_title, R.drawable.ic_tab_keys),
+    Codes(R.string.tab_codes, R.string.tab_codes_title, R.drawable.ic_tab_codes),
+    Laptops(R.string.tab_laptops, R.string.tab_laptops_title, R.drawable.ic_tab_laptops),
+}
 
 class MainActivity : ComponentActivity() {
     private val permissions = buildList {
@@ -82,14 +91,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val exportLog = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri ?: return@registerForActivityResult
+        val service = Nutus.service ?: return@registerForActivityResult
+        Thread {
+            val result = runCatching {
+                contentResolver.openOutputStream(uri, "wt")!!.use { service.exportActivity(it) }
+            }
+            Nutus.update {
+                result.fold(
+                    { _ -> it.copy(notice = getString(R.string.activity_exported), error = null) },
+                    { e -> it.copy(error = getString(R.string.activity_export_failed, e.message ?: "")) },
+                )
+            }
+        }.start()
+    }
+
     private var draft by mutableStateOf<TotpDraft?>(null)
+    private var statusNotificationOn by mutableStateOf(true)
     private var permissionsOk by mutableStateOf(false)
     private var batteryOk by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            NutusTheme {
                 Surface(Modifier.fillMaxSize()) {
                     val state by Nutus.state.collectAsState()
                     Screen(state)
@@ -107,6 +133,9 @@ class MainActivity : ComponentActivity() {
     private fun refresh() {
         permissionsOk = hasPermissions()
         batteryOk = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        statusNotificationOn = getSystemService(NotificationManager::class.java)
+            .getNotificationChannel(NutusService.STATUS_CHANNEL)
+            ?.let { it.importance != NotificationManager.IMPORTANCE_NONE } ?: true
     }
 
     private fun hasPermissions() = permissions.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
@@ -143,6 +172,14 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun statusNotificationSettings() {
+        startActivity(
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, NutusService.STATUS_CHANNEL),
+        )
+    }
+
     @SuppressLint("BatteryLife") // The link must survive Doze; F-Droid app, no Play policy.
     private fun askBattery() {
         startActivity(
@@ -152,130 +189,136 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Screen(s: UiState) {
+        var tab by rememberSaveable { mutableStateOf(Tab.Home) }
         var forgetting by remember { mutableStateOf<PairedLaptop?>(null) }
-        Column(
-            Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(getString(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
-
-            if (!permissionsOk) {
-                Notice(getString(R.string.need_permissions)) {
-                    Button(onClick = { askPermissions.launch(permissions) }) { Text(getString(R.string.grant)) }
-                }
-            }
-            if (permissionsOk && !batteryOk) {
-                Notice(getString(R.string.need_battery)) {
-                    OutlinedButton(onClick = ::askBattery) { Text(getString(R.string.allow)) }
-                }
-            }
-            s.error?.let { Notice(it) {} }
-            s.notice?.let { Notice(it) {} }
-
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val status = when {
-                        !s.running -> getString(R.string.status_stopped)
-                        s.connectedLaptop != null -> getString(R.string.status_connected, s.connectedLaptop)
-                        s.laptops.isEmpty() -> getString(R.string.status_unpaired)
-                        else -> getString(R.string.status_waiting)
-                    }
-                    Text(status, style = MaterialTheme.typography.titleMedium)
-                    s.lastPing?.let { Text(getString(R.string.last_ping, time(it))) }
-                    if (!s.keystoreBacked) Text(getString(R.string.software_identity))
-                }
-            }
-
-            Button(onClick = ::startScan, enabled = permissionsOk && s.running && s.pairing == null) {
-                Text(getString(R.string.pair_laptop))
-            }
-            (s.pairing as? PairingUi.Waiting)?.let {
-                Notice(getString(R.string.pairing_waiting, it.laptopName)) {
-                    TextButton(onClick = { Nutus.service?.cancelPairing() }) { Text(getString(R.string.cancel)) }
-                }
-            }
-
-            Text(getString(R.string.paired_laptops), style = MaterialTheme.typography.titleMedium)
-            if (s.laptops.isEmpty()) Text(getString(R.string.none))
-            for (l in s.laptops) {
-                Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(16.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text(l.name, style = MaterialTheme.typography.titleSmall)
-                            Text(getString(R.string.key_fingerprint, l.fingerprint), fontFamily = FontFamily.Monospace)
-                            Text(getString(R.string.paired_on, DateFormat.getDateInstance().format(Date(l.created * 1000))))
-                            Text(
-                                getString(
-                                    when {
-                                        l.idHex in s.pushEndpoints -> R.string.away_ready
-                                        s.pushReady -> R.string.away_pending
-                                        else -> R.string.away_off
-                                    },
-                                    l.ntfy,
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        TextButton(onClick = { forgetting = l }) { Text(getString(R.string.forget)) }
+        var creatingKey by remember { mutableStateOf(false) }
+        var addingCode by remember { mutableStateOf(false) }
+        Scaffold(
+            topBar = {
+                Text(
+                    stringResource(tab.title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.statusBarsPadding().padding(start = 20.dp, top = 16.dp, bottom = 8.dp),
+                )
+            },
+            bottomBar = {
+                NavigationBar {
+                    for (t in Tab.entries) {
+                        NavigationBarItem(
+                            selected = tab == t,
+                            onClick = { tab = t },
+                            icon = { Icon(painterResource(t.icon), contentDescription = null) },
+                            label = { Text(stringResource(t.label)) },
+                        )
                     }
                 }
-            }
-
-            if (s.laptops.isNotEmpty() && s.laptops.any { it.idHex !in s.pushEndpoints }) {
-                Text(getString(R.string.away_explain), style = MaterialTheme.typography.bodySmall)
-                Button(onClick = ::setUpPush, enabled = s.running) { Text(getString(R.string.away_set_up)) }
-            }
-
-            SshSection(s)
-
-            TotpSection(
-                s,
-                onScan = ::startTotpScan,
-                onManual = { draft = TotpDraft("", "", Alg.HmacSha1, 6, 30, null) },
-            )
-
-            if (BuildConfig.DEBUG) {
-                OutlinedButton(onClick = {
-                    startActivity(Intent(this@MainActivity, dev.nutus.app.spike.SpikeActivity::class.java))
-                }) { Text("Device spike (debug)") }
+            },
+            floatingActionButton = {
+                val fab: Pair<Int, () -> Unit>? = when (tab) {
+                    Tab.Keys -> R.string.ssh_create to { creatingKey = true }
+                    Tab.Codes -> R.string.codes_add to { addingCode = true }
+                    Tab.Laptops -> R.string.pair_laptop to ::startScan
+                    Tab.Home -> null
+                }
+                if (fab != null && s.running && permissionsOk) {
+                    ExtendedFloatingActionButton(
+                        onClick = fab.second,
+                        icon = { Icon(painterResource(R.drawable.ic_add), contentDescription = null) },
+                        text = { Text(stringResource(fab.first)) },
+                    )
+                }
+            },
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                s.error?.let { Banner(it, error = true) { Nutus.update { st -> st.copy(error = null) } } }
+                s.notice?.let { Banner(it, error = false) { Nutus.update { st -> st.copy(notice = null) } } }
+                when (tab) {
+                    Tab.Home -> HomeTab(
+                        s,
+                        Setup(
+                            permissionsOk = permissionsOk,
+                            batteryOk = batteryOk,
+                            onPermissions = { askPermissions.launch(permissions) },
+                            onBattery = ::askBattery,
+                            onPair = { tab = Tab.Laptops; startScan() },
+                            onKeys = { tab = Tab.Keys },
+                            statusNotificationOn = statusNotificationOn,
+                            onHideStatusNotification = ::statusNotificationSettings,
+                            onExport = {
+                                val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date())
+                                exportLog.launch("nutus-activity-$day.json")
+                            },
+                        ),
+                    )
+                    Tab.Keys -> KeysTab(s)
+                    Tab.Codes -> CodesTab(s)
+                    Tab.Laptops -> LaptopsTab(
+                        s,
+                        onForget = { forgetting = it },
+                        onAway = ::setUpPush,
+                    )
+                }
+                if (BuildConfig.DEBUG && tab == Tab.Home) {
+                    TextButton(onClick = {
+                        startActivity(Intent(this@MainActivity, dev.nutus.app.spike.SpikeActivity::class.java))
+                    }) { Text("Device spike (debug)") }
+                }
+                // Room for the floating button.
+                Spacer(Modifier.height(72.dp))
             }
         }
 
+        (s.pairing as? PairingUi.Waiting)?.let {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text(stringResource(R.string.pairing_waiting_title)) },
+                text = { Text(stringResource(R.string.pairing_waiting, it.laptopName)) },
+                confirmButton = {},
+                dismissButton = { TextButton(onClick = { Nutus.service?.cancelPairing() }) { Text(stringResource(R.string.cancel)) } },
+            )
+        }
         (s.pairing as? PairingUi.Confirm)?.let { c ->
             AlertDialog(
                 onDismissRequest = {},
-                title = { Text(getString(R.string.confirm_title)) },
-                text = {
-                    Text(getString(R.string.confirm_text, c.laptopName, c.fingerprint))
+                title = { Text(stringResource(R.string.confirm_title)) },
+                text = { Text(stringResource(R.string.confirm_text, c.laptopName, c.fingerprint)) },
+                confirmButton = { Button(onClick = { Nutus.service?.decide(true) }) { Text(stringResource(R.string.pair)) } },
+                dismissButton = { TextButton(onClick = { Nutus.service?.decide(false) }) { Text(stringResource(R.string.reject)) } },
+            )
+        }
+        if (creatingKey) CreateKeyDialog { creatingKey = false }
+        if (addingCode) {
+            AlertDialog(
+                onDismissRequest = { addingCode = false },
+                title = { Text(stringResource(R.string.codes_add_title)) },
+                text = { Text(stringResource(R.string.codes_add_text)) },
+                confirmButton = {
+                    Button(onClick = { addingCode = false; startTotpScan() }) { Text(stringResource(R.string.totp_scan)) }
                 },
-                confirmButton = { Button(onClick = { Nutus.service?.decide(true) }) { Text(getString(R.string.pair)) } },
-                dismissButton = { TextButton(onClick = { Nutus.service?.decide(false) }) { Text(getString(R.string.reject)) } },
+                dismissButton = {
+                    TextButton(onClick = {
+                        addingCode = false
+                        draft = TotpDraft("", "", Alg.HmacSha1, 6, 30, null)
+                    }) { Text(stringResource(R.string.totp_manual)) }
+                },
             )
         }
         draft?.let { d -> EnrolDialog(d) { draft = null } }
         forgetting?.let { l ->
             AlertDialog(
                 onDismissRequest = { forgetting = null },
-                title = { Text(getString(R.string.forget_title, l.name)) },
-                text = { Text(getString(R.string.forget_text)) },
+                title = { Text(stringResource(R.string.forget_title, l.name)) },
+                text = { Text(stringResource(R.string.forget_text)) },
                 confirmButton = {
-                    Button(onClick = { Nutus.service?.forget(l.idHex); forgetting = null }) { Text(getString(R.string.forget)) }
+                    Button(onClick = { Nutus.service?.forget(l.idHex); forgetting = null }) { Text(stringResource(R.string.forget)) }
                 },
-                dismissButton = { TextButton(onClick = { forgetting = null }) { Text(getString(R.string.cancel)) } },
+                dismissButton = { TextButton(onClick = { forgetting = null }) { Text(stringResource(R.string.cancel)) } },
             )
         }
     }
 
-    @Composable
-    private fun Notice(text: String, action: @Composable () -> Unit) {
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(text)
-                action()
-            }
-        }
-    }
-
-    private fun time(ms: Long) = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(ms))
 }

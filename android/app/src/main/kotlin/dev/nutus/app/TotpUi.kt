@@ -1,22 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.nutus.app
 
+import dev.nutus.app.ui.Tile
+import dev.nutus.app.ui.storageName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,7 +19,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -37,7 +31,6 @@ import dev.nutus.app.service.UiState
 import dev.nutus.core.decodeTotpSecret
 import dev.nutus.core.normalizeOrigin
 import dev.nutus.core.proto.Alg
-import dev.nutus.core.proto.Storage
 import dev.nutus.core.suggestTotpOrigins
 import dev.nutus.core.totp.TotpAccount
 
@@ -60,37 +53,31 @@ class TotpDraft(
     }
 }
 
+/** One-time codes: accounts and the sites allowed to receive their codes. */
 @Composable
-fun TotpSection(s: UiState, onScan: () -> Unit, onManual: () -> Unit) {
+fun CodesTab(s: UiState) {
     var removing by remember { mutableStateOf<TotpAccount?>(null) }
-    Text(stringResource(R.string.totp_accounts), style = MaterialTheme.typography.titleMedium)
-    if (s.totpAccounts.isEmpty()) Text(stringResource(R.string.none))
+    Text(
+        stringResource(R.string.codes_explain),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (s.totpAccounts.isEmpty()) {
+        Tile {
+            Text(stringResource(R.string.codes_none), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.codes_none_text), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
     for (a in s.totpAccounts) {
-        Card(Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(16.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(a.label, style = MaterialTheme.typography.titleSmall)
-                    for (o in a.origins) Text(o, style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        stringResource(R.string.totp_storage, storageName(a.storage)),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
+        Tile {
+            Text(a.label, style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.codes_sites), style = MaterialTheme.typography.labelMedium)
+            for (o in a.origins) Text(o.removePrefix("https://"), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.stored_in, storageName(a.storage)), style = MaterialTheme.typography.bodySmall)
+            Row {
                 TextButton(onClick = { removing = a }) { Text(stringResource(R.string.remove)) }
             }
         }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onScan, enabled = s.running) { Text(stringResource(R.string.totp_scan)) }
-        OutlinedButton(onClick = onManual, enabled = s.running) { Text(stringResource(R.string.totp_manual)) }
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.paused))
-            Text(stringResource(R.string.paused_text), style = MaterialTheme.typography.bodySmall)
-        }
-        Switch(checked = s.paused, onCheckedChange = { Nutus.service?.setPaused(it) }, enabled = s.running)
     }
     removing?.let { a ->
         AlertDialog(
@@ -205,10 +192,4 @@ fun EnrolDialog(draft: TotpDraft, onDone: () -> Unit) {
             }) { Text(stringResource(R.string.cancel)) }
         },
     )
-}
-
-internal fun storageName(s: Storage) = when (s) {
-    Storage.StrongBox -> "StrongBox"
-    Storage.Tee -> "Keystore (TEE)"
-    else -> "software Keystore"
 }

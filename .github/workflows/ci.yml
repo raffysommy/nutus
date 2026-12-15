@@ -74,6 +74,45 @@ jobs:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
         run: ./gradlew --no-daemon :core:testDebugUnitTest :app:assembleDebug :app:lintDebug
 
+  # Two release builds of the same commit in different directories, without
+  # shared caches, must give identical files (docs/reproducible-builds.md).
+  reproducible:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: first
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: elsewhere/second
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: "platforms;android-37.2 build-tools;37.0.0 ndk;${{ env.NDK_VERSION }}"
+      - name: Rust for Android
+        working-directory: first
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo install --locked cargo-ndk@4.1.2
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - name: Build twice
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+        run: |
+          (cd first && scripts/reproducible-build.sh "$RUNNER_TEMP/out1")
+          (cd elsewhere/second && scripts/reproducible-build.sh "$RUNNER_TEMP/out2")
+      - name: Compare
+        run: diff "$RUNNER_TEMP/out1/SHA256SUMS" "$RUNNER_TEMP/out2/SHA256SUMS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: reproducible-build
+          path: ${{ runner.temp }}/out1
+
   extension:
     runs-on: ubuntu-24.04
     defaults:

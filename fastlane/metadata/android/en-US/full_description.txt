@@ -1,0 +1,22 @@
+nutus turns your phone into the security key of your laptop. Your SSH keys, Git and OpenPGP signing keys and two-factor sign-in codes live in the phone's secure hardware (StrongBox or the TEE) and never leave it. When the laptop needs one, it asks the phone over an encrypted Bluetooth link, and the phone answers or asks you first.
+
+<b>What it does</b>
+<ul>
+<li><b>SSH logins:</b> the laptop's nutus daemon is an SSH agent. The phone shows the server you log in to, verified, and asks for new servers.</li>
+<li><b>Git signing:</b> sign commits and tags with SSH keys or OpenPGP keys (through nutus-gpg). GitHub and GitLab show them as Verified.</li>
+<li><b>Sign-in codes (TOTP):</b> scan a site's authenticator QR code; the browser extension fills in the code on the sites you allow.</li>
+<li><b>Import existing keys:</b> move your current SSH or GnuPG key into the phone; it keeps its fingerprint.</li>
+<li><b>Away from Bluetooth:</b> optional, through an ntfy server and a UnifiedPush app, for SSH and Git when the phone is out of range.</li>
+</ul>
+
+<b>Security</b>
+<ul>
+<li>Every key has one purpose, fixed at creation, checked on the phone.</li>
+<li>Laptop and phone are paired with a QR code and talk over Noise with pinned keys and a post-quantum key exchange (ML-KEM-768).</li>
+<li>Within an hour of unlocking the phone, nearby requests can be approved automatically; anything else asks for your fingerprint or PIN. "Always ask me" pauses automatic approvals.</li>
+<li>Every request is logged on the phone; the log can be exported as JSON.</li>
+</ul>
+
+The laptop side (Linux and macOS) is the nutus command and daemon, from the same repository.
+
+No Google Play Services, no trackers, no accounts. Free software under the GPL-3.0-or-later.

@@ -60,6 +60,7 @@ class GattServer(
     private lateinit var service: BluetoothGattService
     private val timers = LooperHandler(Looper.getMainLooper())
     private val connections = HashMap<String, Connection>()
+    private val power = LinkPower(context, worker, timers)
 
     /** One connected laptop. */
     inner class Connection(val device: BluetoothDevice) {
@@ -82,6 +83,9 @@ class GattServer(
 
         fun close() = worker.execute { server?.cancelConnection(device) }
 
+        /** The laptop sent a request (not a ping): faster connection parameters for a while. */
+        fun busy() = power.busy(address)
+
         internal fun setMtu(value: Int) {
             mtu = value.toUInt()
             fragmenter.setMtu(mtu)
@@ -95,6 +99,7 @@ class GattServer(
             subscribed = true
             Log.i(TAG, "link started with $address (MTU $mtu)")
             handler = newHandler(this).also { it.onSubscribed() }
+            power.attach(device)
         }
 
         /** Notifications disabled or disconnected: the link's state is dropped. */
@@ -187,6 +192,7 @@ class GattServer(
         worker.execute {
             connections.values.forEach { it.handler?.onClosed() }
             connections.clear()
+            power.detachAll()
         }
         server?.close()
         server = null
@@ -211,6 +217,7 @@ class GattServer(
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
                         connections.remove(device.address)?.endLink()
+                        power.detach(device.address)
                         onDisconnected()
                     }
                 }
