@@ -44,6 +44,14 @@ pub enum NutusError {
     OpenPgp(String),
     #[error("{0}")]
     Pkcs11(String),
+    #[error("{0}")]
+    Fido(String),
+}
+
+impl From<nutus_core::fido::FidoError> for NutusError {
+    fn from(e: nutus_core::fido::FidoError) -> Self {
+        Self::Fido(e.to_string())
+    }
 }
 
 impl From<nutus_core::pkcs11::Pkcs11Error> for NutusError {
@@ -1054,5 +1062,102 @@ impl NtfyReplayCache {
             .lock()
             .map_err(|_| NutusError::State("replay cache poisoned".into()))?;
         Ok(c.check(&id, ts, now)?)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FIDO2 authenticator (CTAP2 relayed from the laptop's virtual security key)
+
+/// Parses a relayed CTAP2 request.
+#[uniffi::export]
+pub fn fido_parse(request: Vec<u8>) -> nutus_core::fido::FidoCommand {
+    nutus_core::fido::parse(&request)
+}
+
+/// The authenticatorGetInfo response (status byte included).
+#[uniffi::export]
+pub fn fido_get_info() -> Vec<u8> {
+    nutus_core::fido::get_info()
+}
+
+/// The makeCredential response for a new credential, `none` attestation.
+#[uniffi::export]
+pub fn fido_make_credential_response(
+    rp_id: String,
+    credential_id: Vec<u8>,
+    spki: Vec<u8>,
+    uv: bool,
+    hmac_secret: bool,
+) -> Result<Vec<u8>, NutusError> {
+    Ok(nutus_core::fido::make_credential_response(
+        &rp_id,
+        &credential_id,
+        &spki,
+        uv,
+        hmac_secret,
+    )?)
+}
+
+/// Authenticator data of an assertion; the credential signs it followed by
+/// the client data hash.
+#[uniffi::export]
+pub fn fido_assertion_auth_data(
+    rp_id: String,
+    up: bool,
+    uv: bool,
+    extensions: Option<Vec<u8>>,
+) -> Vec<u8> {
+    nutus_core::fido::assertion_auth_data(&rp_id, up, uv, extensions)
+}
+
+/// The getAssertion / getNextAssertion response (status byte included).
+#[uniffi::export]
+pub fn fido_assertion_response(
+    credential_id: Vec<u8>,
+    auth_data: Vec<u8>,
+    signature: Vec<u8>,
+    user: Option<nutus_core::fido::FidoUser>,
+    number_of_credentials: Option<u32>,
+) -> Vec<u8> {
+    nutus_core::fido::assertion_response(
+        &credential_id,
+        &auth_data,
+        &signature,
+        user,
+        number_of_credentials,
+    )
+}
+
+/// The hmac-secret key agreement key; its secret stays in Rust.
+#[derive(Debug, uniffi::Object)]
+pub struct FidoKeyAgreement(nutus_core::fido::KeyAgreement);
+
+#[uniffi::export]
+impl FidoKeyAgreement {
+    #[uniffi::constructor]
+    pub fn new() -> Result<Arc<Self>, NutusError> {
+        Ok(Arc::new(Self(nutus_core::fido::KeyAgreement::new()?)))
+    }
+
+    /// The clientPIN getKeyAgreement response (status byte included).
+    pub fn client_pin_response(&self) -> Vec<u8> {
+        self.0.client_pin_response()
+    }
+
+    /// The salts (one or two of 32 bytes), after checking saltAuth.
+    pub fn salts(
+        &self,
+        input: nutus_core::fido::HmacSecretInput,
+    ) -> Result<Vec<Vec<u8>>, NutusError> {
+        Ok(self.0.salts(&input)?.iter().map(|s| s.to_vec()).collect())
+    }
+
+    /// The encrypted hmac-secret extension map for the HMAC outputs.
+    pub fn hmac_secret_extension(
+        &self,
+        input: nutus_core::fido::HmacSecretInput,
+        outputs: Vec<Vec<u8>>,
+    ) -> Result<Vec<u8>, NutusError> {
+        Ok(self.0.hmac_secret_extension(&input, &outputs)?)
     }
 }
