@@ -16,6 +16,10 @@ SSH logins, Git commit signing and two-factor codes, with the keys locked inside
 what the phone does for your laptop. It is also an acronym: **N**earby,
 **U**ser-**T**rusted **U**nlock and **S**igning.
 
+nutus is inspired by [Krypton](https://krypt.co), which turned a phone into
+a security key for SSH and Git. nutus is an independent project: it shares
+no code with Krypton and is not affiliated with krypt.co or Akamai.
+
 **Released:** the Android app and the laptop program for Linux and macOS
 are available as ready-made downloads, with checksums and reproducible
 builds; see [Install](#install).
