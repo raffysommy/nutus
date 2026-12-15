@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Imported keys (DESIGN.md, "Importing existing SSH keys"). `ImportKey`
+//! Imported keys (docs/design/features.md, "Importing and rotating keys"). `ImportKey`
 //! carries PKCS#8 DER; the phone checks it here before handing it to the
 //! Keystore, and learns the algorithm and the public key to show and store.
 //! Ed25519 keys the Keystore cannot import are signed here ("wrapped").

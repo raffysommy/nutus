@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The approval policy (DESIGN.md, "Approval policy"): pure functions of
+//! The approval policy (docs/design/keys-and-approvals.md): pure functions of
 //! facts the phone supplies, so both platforms and the tests agree on them.
 
 /// How a request reached the phone. Open for later transports.
@@ -103,10 +103,10 @@ pub struct SshFacts {
 }
 
 /// After an approval over ntfy, the same key and verified host are allowed
-/// for this long (DESIGN.md: "Biometric, then a 5-minute window for that host").
+/// for this long ("Ask, then 5 minutes for that key and host").
 pub const SSH_NTFY_WINDOW_SECS: u64 = 300;
 
-/// SSH authentication (DESIGN.md, "Approval policy"):
+/// SSH authentication (docs/design/keys-and-approvals.md):
 ///
 /// - Paused or over the rate limit: ask.
 /// - Trust always (app-policy key, verified destination, not forwarded):
@@ -158,7 +158,7 @@ pub fn ssh(f: &SshFacts) -> Decision {
 }
 
 /// How long one approval of a Git signature lets further ones through, for
-/// that laptop and key (DESIGN.md: "one approval opens a 10-minute window").
+/// that laptop and key ("one approval opens 10 minutes").
 pub const GIT_WINDOW_SECS: u64 = 600;
 
 /// Inputs to the Git signature decision (SSHSIG with an allowed namespace,
@@ -177,7 +177,7 @@ pub struct GitFacts {
     pub paused: bool,
 }
 
-/// Git signatures (DESIGN.md, "Approval policy"):
+/// Git signatures (docs/design/keys-and-approvals.md):
 ///
 /// - Paused or over the rate limit: ask.
 /// - Per-use keys always ask.

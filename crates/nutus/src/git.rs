@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `nutus git setup` (DESIGN.md, "Git signing"): Git signs with SSH
+//! `nutus git setup` (docs/design/features.md, "Git signing"): Git signs with SSH
 //! signatures through the agent, with a `git-ssh` key of the phone.
 //!
 //! Git runs `gpg.ssh.program` (`ssh-keygen` by default) with the user's

@@ -19,8 +19,8 @@ import java.util.Locale
 import java.util.concurrent.Executor
 
 /**
- * `ImportKey` and `RotateKey` from a laptop (DESIGN.md, "Importing existing
- * SSH keys"): over BLE only (the link layers refuse them over ntfy), each
+ * `ImportKey` and `RotateKey` from a laptop (docs/design/features.md,
+ * "Importing and rotating keys"): over BLE only (the link layers refuse them over ntfy), each
  * after a biometric approval.
  */
 class KeyRequests(

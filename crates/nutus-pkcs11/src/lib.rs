@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `libnutus_pkcs11`: a PKCS#11 module whose keys live on the phone
-//! (DESIGN.md, Phase 12). It shows one token, "nutus", with the keys of
+//! (docs/design/features.md, "PKCS#11 module"). It shows one token, "nutus", with the keys of
 //! purpose `pkcs11` that `nutus pkcs11 add` put in `<config>/pkcs11/`, their
 //! public keys and certificates; `C_Sign` asks the phone through the daemon,
 //! under the key's normal policy, and checks the answer before returning it.

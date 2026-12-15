@@ -70,7 +70,7 @@ fun interface Approver {
 }
 
 /**
- * The phone's TOTP rules (DESIGN.md, "TOTP autofill"): known account,
+ * The phone's TOTP rules (docs/design/features.md, "TOTP autofill"): known account,
  * allow-listed origin, BLE only, policy from the Rust core (unlock window,
  * 6 codes per hour, kill switch), otherwise ask. The HMAC comes from
  * `hmac` (the Keystore in the app, a plain HMAC in tests).

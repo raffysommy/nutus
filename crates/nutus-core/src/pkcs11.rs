@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! PKCS#11 signatures (DESIGN.md, Phase 12): the laptop's module sends a
+//! PKCS#11 signatures (docs/design/features.md, "PKCS#11 module"): the laptop's module sends a
 //! digest and the name of its hash (`sign-payload` kind `pkcs11`); the phone
 //! signs [`sign_input`] with a `pkcs11` key and returns the raw signature
 //! (DER ECDSA, or PKCS#1 v1.5 RSA). The module converts it to what PKCS#11

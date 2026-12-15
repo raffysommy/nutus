@@ -1976,10 +1976,11 @@ pub fn generate_import() -> Result<ImportFile> {
     let signature = keyimport::ed25519_sign(&ed, &message).map_err(|e| fail("import", e))?;
     Ok(ImportFile {
         format: 1,
-        description: "Imported keys (DESIGN.md, Importing existing SSH keys): PKCS#8 DER as \
+        description:
+            "Imported keys (docs/design/features.md, Importing and rotating keys): PKCS#8 DER as \
                       ImportKey carries it, the algorithm and public key the phone derives, \
                       refused inputs, and the wrapped Ed25519 signer."
-            .into(),
+                .into(),
         keys,
         errors,
         ed25519_sign: vec![Ed25519SignVector {
@@ -2428,7 +2429,11 @@ signed through the phone
         .collect::<Result<_>>()?;
     Ok(OpenPgpFile {
         format: 1,
-        description: "OpenPGP (DESIGN.md, OpenPGP signatures and certificate): v4 public keys                       made from phone keys, detached binary signatures and self-certifications                       (digest sent to the phone, what the phone signs, its raw signature, the                       armoured result), refused sign inputs, and secret keys exported by GnuPG                       turned into the PKCS#8 that ImportKey carries."
+        description: "OpenPGP (docs/design/features.md, OpenPGP signatures): v4 public keys \
+                      made from phone keys, detached binary signatures and self-certifications \
+                      (digest sent to the phone, what the phone signs, its raw signature, the \
+                      armoured result), refused sign inputs, and secret keys exported by GnuPG \
+                      turned into the PKCS#8 that ImportKey carries."
             .into(),
         keys: key_vectors,
         signatures,

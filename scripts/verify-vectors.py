@@ -14,7 +14,7 @@ them with unrelated libraries:
   - HKDF-SHA256, HMAC-SHA256, base45 and BLE fragmentation: the standard
     library and code written here from the specs (RFC 9285, protocol/ble.md)
   - TOTP: hmac/hashlib, base64.b32decode and urllib.parse, with truncation,
-    timing and origin rules written here from RFC 4226/6238 and DESIGN.md
+    timing and origin rules written here from RFC 4226/6238 and docs/design/features.md
 
 Usage: python3 scripts/verify-vectors.py [protocol-dir]
 Requirements: scripts/requirements-vectors.txt

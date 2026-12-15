@@ -285,7 +285,7 @@ class Approvals(private val context: Context) : Approver, SshApprover, FidoAppro
 }
 
 /**
- * "Unlocked in the last hour" (DESIGN.md, "Approval policy"): the last
+ * "Unlocked in the last hour" (docs/design/keys-and-approvals.md, "The approval policy"): the last
  * screen unlock (`ACTION_USER_PRESENT`) or biometric in this app.
  */
 object UnlockTracker {

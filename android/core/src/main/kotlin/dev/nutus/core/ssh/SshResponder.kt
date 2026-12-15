@@ -162,7 +162,7 @@ data class SshEvent(
 )
 
 /**
- * The phone's SSH rules (`protocol/ssh.md`, DESIGN.md "Approval policy"):
+ * The phone's SSH rules (`protocol/ssh.md`, docs/design/keys-and-approvals.md):
  * known key of purpose `ssh-auth`, the core's checks of the request and its
  * bindings, the core's policy; approvals add the destination to the key's
  * known hosts.

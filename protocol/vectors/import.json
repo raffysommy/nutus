@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "description": "Imported keys (DESIGN.md, Importing existing SSH keys): PKCS#8 DER as ImportKey carries it, the algorithm and public key the phone derives, refused inputs, and the wrapped Ed25519 signer.",
+  "description": "Imported keys (docs/design/features.md, Importing and rotating keys): PKCS#8 DER as ImportKey carries it, the algorithm and public key the phone derives, refused inputs, and the wrapped Ed25519 signer.",
   "keys": [
     {
       "name": "ed25519",
