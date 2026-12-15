@@ -481,6 +481,56 @@
       "cbor": "a500010118210250ad67d5c74a0cdf7bc5f7fe4b289c2df6031a6b1c0b4004a220656572726f72217819746f74702069732072656675736564206f766572206e746679"
     },
     {
+      "name": "ctap-request",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "ctap": "04"
+        },
+        "id": "710befdbcccee05293d617d7a31a3663",
+        "ts": 1797000000,
+        "type": "ctap-request",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 64, 2: h'710befdbcccee05293d617d7a31a3663', 3: 1797000000, 4: {0: h'04'}}",
+      "cbor": "a500010118400250710befdbcccee05293d617d7a31a3663031a6b1c0b4004a1004104"
+    },
+    {
+      "name": "ctap-response/ctap",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "ctap": {
+            "ctap": "00a10181684649444f5f325f30"
+          }
+        },
+        "id": "710befdbcccee05293d617d7a31a3663",
+        "ts": 1797000000,
+        "type": "ctap-response",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 65, 2: h'710befdbcccee05293d617d7a31a3663', 3: 1797000000, 4: {0: h'00a10181684649444f5f325f30'}}",
+      "cbor": "a500010118410250710befdbcccee05293d617d7a31a3663031a6b1c0b4004a1004d00a10181684649444f5f325f30"
+    },
+    {
+      "name": "ctap-response/refused",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "failure": {
+            "reason": "ctap is refused over ntfy",
+            "status": "error"
+          }
+        },
+        "id": "710befdbcccee05293d617d7a31a3663",
+        "ts": 1797000000,
+        "type": "ctap-response",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 65, 2: h'710befdbcccee05293d617d7a31a3663', 3: 1797000000, 4: {-1: \"error\", -2: \"ctap is refused over ntfy\"}}",
+      "cbor": "a500010118410250710befdbcccee05293d617d7a31a3663031a6b1c0b4004a220656572726f72217819637461702069732072656675736564206f766572206e746679"
+    },
+    {
       "name": "import-key",
       "kind": "envelope",
       "value": {
