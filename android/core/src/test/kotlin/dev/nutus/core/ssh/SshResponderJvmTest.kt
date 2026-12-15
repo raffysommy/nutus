@@ -253,6 +253,36 @@ class SshResponderJvmTest {
         assertEquals("sha256", rig.gitAsked.single().hashAlg)
     }
 
+    @Test
+    fun pkcs11SignsADigestUnderTheGitPolicy() {
+        val rig = Rig(key(Protection.AppPolicy, purpose = Purpose.Pkcs11))
+        val digest = ByteArray(32) { 9 }
+        val sig = (rig.pgp(digest, kind = PayloadKind.Pkcs11, purpose = Purpose.Pkcs11) as SignResponse.Signature).signature
+        assertTrue(Signature.getInstance("SHA256withECDSA").run { initVerify(user.public); update(digest); verify(sig) })
+        assertEquals("pkcs11", rig.events.single().namespace)
+        assertEquals("automatic", rig.events.single().outcome)
+
+        val ask = Rig(key(Protection.PerUse, purpose = Purpose.Pkcs11))
+        assertTrue(ask.pgp(kind = PayloadKind.Pkcs11, purpose = Purpose.Pkcs11) is SignResponse.Signature)
+        assertEquals("sha256", ask.gitAsked.single().hashAlg)
+    }
+
+    @Test
+    fun pkcs11Refusals() {
+        fun denied(r: SignResponse) = assertEquals("$r", FailureStatus.Denied, (r as SignResponse.Failure).v1.status)
+        val rig = Rig(key(Protection.AppPolicy, purpose = Purpose.Pkcs11))
+        // SHA-1 and wrong lengths.
+        denied(rig.pgp(ByteArray(20), hash = "sha1", kind = PayloadKind.Pkcs11, purpose = Purpose.Pkcs11))
+        denied(rig.pgp(ByteArray(31), kind = PayloadKind.Pkcs11, purpose = Purpose.Pkcs11))
+        // A pkcs11 key never makes OpenPGP or SSH signatures, and no other key makes pkcs11 ones.
+        denied(rig.pgp(purpose = Purpose.Pkcs11))
+        denied(rig.pgp(kind = PayloadKind.Pkcs11))
+        denied(rig.git(sshsig(), purpose = Purpose.Pkcs11))
+        denied(Rig(key(Protection.AppPolicy, purpose = Purpose.OpenPgp)).pgp(kind = PayloadKind.Pkcs11))
+        denied(Rig(key()).pgp(kind = PayloadKind.Pkcs11, purpose = Purpose.SshAuth))
+        assertTrue(rig.gitAsked.isEmpty())
+    }
+
     private fun verifies(r: SignResponse, data: ByteArray) {
         assertTrue("$r", r is SignResponse.Signature)
         // The SSH signature's ECDSA values, checked against the user key.

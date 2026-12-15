@@ -70,6 +70,7 @@ fun KeysTab(s: UiState) {
         Triple(Purpose.SshAuth, R.string.group_login, R.string.group_login_text),
         Triple(Purpose.GitSsh, R.string.group_git, R.string.group_git_text),
         Triple(Purpose.OpenPgp, R.string.group_pgp, R.string.group_pgp_text),
+        Triple(Purpose.Pkcs11, R.string.group_pkcs11, R.string.group_pkcs11_text),
     )
     for ((purpose, title, text) in groups) {
         val keys = s.sshKeys.filter { it.purpose == purpose }
@@ -140,7 +141,7 @@ private fun KeyCard(k: SshKey, onHosts: () -> Unit, onRemove: () -> Unit) {
             }
         }
         Row {
-            if (k.purpose != Purpose.OpenPgp) {
+            if (k.purpose == Purpose.SshAuth || k.purpose == Purpose.GitSsh) {
                 TextButton(onClick = { copyPublicKey(context, k) }) { Text(stringResource(R.string.ssh_copy)) }
             }
             if (login) {
@@ -201,6 +202,11 @@ fun CreateKeyDialog(onDone: () -> Unit) {
                     purpose = Purpose.OpenPgp
                     protection = Protection.AppPolicy
                 }
+                Choice(purpose == Purpose.Pkcs11, stringResource(R.string.purpose_pkcs11_long), stringResource(R.string.purpose_pkcs11_hint)) {
+                    purpose = Purpose.Pkcs11
+                    protection = Protection.AppPolicy
+                    alg = Alg.EcdsaP256
+                }
                 OutlinedTextField(
                     label,
                     { label = it },
@@ -209,7 +215,7 @@ fun CreateKeyDialog(onDone: () -> Unit) {
                     singleLine = true,
                 )
                 Text(stringResource(R.string.ssh_protection), style = MaterialTheme.typography.labelLarge)
-                if (purpose == Purpose.GitSsh || purpose == Purpose.OpenPgp) {
+                if (purpose == Purpose.GitSsh || purpose == Purpose.OpenPgp || purpose == Purpose.Pkcs11) {
                     Choice(protection == Protection.AppPolicy, stringResource(R.string.git_app_policy)) { protection = Protection.AppPolicy }
                     Choice(protection == Protection.PerUse, stringResource(R.string.git_per_use)) { protection = Protection.PerUse }
                 } else {
@@ -223,7 +229,7 @@ fun CreateKeyDialog(onDone: () -> Unit) {
                 if (advanced) {
                     Text(stringResource(R.string.ssh_alg), style = MaterialTheme.typography.labelLarge)
                     Choice(alg == Alg.EcdsaP256, stringResource(R.string.ssh_alg_p256)) { alg = Alg.EcdsaP256 }
-                    if (SshKeys.ed25519Available) Choice(alg == Alg.Ed25519, stringResource(R.string.ssh_alg_ed25519)) { alg = Alg.Ed25519 }
+                    if (SshKeys.ed25519Available && purpose != Purpose.Pkcs11) Choice(alg == Alg.Ed25519, stringResource(R.string.ssh_alg_ed25519)) { alg = Alg.Ed25519 }
                 }
                 Text(stringResource(R.string.ssh_fixed), style = MaterialTheme.typography.bodySmall)
             }

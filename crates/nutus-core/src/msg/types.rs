@@ -121,6 +121,7 @@ open_enum!(
         Ssh = "ssh",
         Sshsig = "sshsig",
         OpenPgp = "openpgp",
+        Pkcs11 = "pkcs11",
     }
 );
 

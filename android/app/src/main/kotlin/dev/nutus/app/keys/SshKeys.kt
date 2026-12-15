@@ -80,8 +80,8 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
                 }
                 else -> {
                     setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                    // OpenPGP: the laptop hashes, the phone signs the digest.
-                    setDigests(if (purpose == Purpose.OpenPgp) KeyProperties.DIGEST_NONE else KeyProperties.DIGEST_SHA256)
+                    // OpenPGP, PKCS#11: the laptop hashes, the phone signs the digest.
+                    setDigests(if (signsDigest(purpose)) KeyProperties.DIGEST_NONE else KeyProperties.DIGEST_SHA256)
                 }
             }
             when (protection) {
@@ -245,8 +245,8 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
             .generateCertificate(importCertificate(pkcs8).inputStream()) as X509Certificate
         fun spec(strongBox: Boolean) = KeyProtection.Builder(KeyProperties.PURPOSE_SIGN).apply {
             when {
-                // OpenPGP: the laptop hashes, the phone signs the digest (RSA: DigestInfo added by the core).
-                purpose == Purpose.OpenPgp -> {
+                // OpenPGP, PKCS#11: the laptop hashes, the phone signs the digest (RSA: DigestInfo added by the core).
+                signsDigest(purpose) -> {
                     setDigests(KeyProperties.DIGEST_NONE)
                     if (alg == Alg.Rsa) setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
                 }
@@ -319,8 +319,8 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
 
     /** The Keystore signature for `key`; for RSA the agent flags pick the hash. */
     private fun signature(key: SshKey, flags: UInt): Signature = Signature.getInstance(
-        if (key.purpose == Purpose.OpenPgp) {
-            // The data is the digest (RSA: DigestInfo ‖ digest), from openpgpSignInput.
+        if (signsDigest(key.purpose)) {
+            // The data is the digest (RSA: DigestInfo ‖ digest), from openpgpSignInput or pkcs11SignInput.
             when (key.alg) {
                 Alg.Ed25519 -> "Ed25519"
                 Alg.Rsa -> "NONEwithRSA"
@@ -537,15 +537,20 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
             else -> Protection.AppPolicy
         }
 
+        /** Keys whose requests carry a digest the laptop computed. */
+        fun signsDigest(p: Purpose) = p == Purpose.OpenPgp || p == Purpose.Pkcs11
+
         fun purposeText(p: Purpose) = when (p) {
             Purpose.GitSsh -> "git-ssh"
             Purpose.OpenPgp -> "openpgp"
+            Purpose.Pkcs11 -> "pkcs11"
             else -> "ssh-auth"
         }
 
         private fun purposeOf(s: String) = when (s) {
             "git-ssh" -> Purpose.GitSsh
             "openpgp" -> Purpose.OpenPgp
+            "pkcs11" -> Purpose.Pkcs11
             else -> Purpose.SshAuth
         }
     }

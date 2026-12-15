@@ -350,6 +350,33 @@
       "cbor": "a5000101120250060ac48b5b11466fea78a844cb07f0c2031a6b1c0b4004a30050d57e82596e86a4f14100b4fadebfb26a01676f70656e70677002a300676f70656e706770015820ff187d0fd684ab52a9a5c68e8026fce29b6d8e5a207e579cf06f4b1377cc2d010266736861323536"
     },
     {
+      "name": "sign-request/pkcs11",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "key_id": "384ab42e1ed2a9b93cba3e3c35c40a68",
+          "payload": {
+            "data": "bfb0e24d8132eb20081d2bcb16f39fe140b8aa8596f85a522c8d32ef94bb838938c22e72d367540ffb59d945d223ee5c",
+            "hash_alg": "sha384",
+            "kind": "pkcs11"
+          },
+          "purpose": "pkcs11",
+          "reported": [
+            {
+              "name": "app",
+              "value": "firefox"
+            }
+          ]
+        },
+        "id": "94c03928290c25823a14f64225e66cd7",
+        "ts": 1797000000,
+        "type": "sign-request",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 18, 2: h'94c03928290c25823a14f64225e66cd7', 3: 1797000000, 4: {0: h'384ab42e1ed2a9b93cba3e3c35c40a68', 1: \"pkcs11\", 2: {0: \"pkcs11\", 1: h'bfb0e24d8132eb20081d2bcb16f39fe140b8aa8596f85a522c8d32ef94bb838938c22e72d367540ffb59d945d223ee5c', 2: \"sha384\"}, 5: {\"app\": \"firefox\"}}}",
+      "cbor": "a500010112025094c03928290c25823a14f64225e66cd7031a6b1c0b4004a40050384ab42e1ed2a9b93cba3e3c35c40a680166706b6373313102a30066706b63733131015830bfb0e24d8132eb20081d2bcb16f39fe140b8aa8596f85a522c8d32ef94bb838938c22e72d367540ffb59d945d223ee5c026673686133383405a1636170706766697265666f78"
+    },
+    {
       "name": "sign-response/signature",
       "kind": "envelope",
       "value": {

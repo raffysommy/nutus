@@ -455,6 +455,27 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
             ),
         ),
         (
+            "sign-request/pkcs11",
+            env(
+                "sign-request/pkcs11",
+                Message::SignRequest(SignRequest {
+                    key_id: key("key/pkcs11"),
+                    purpose: Purpose::Pkcs11,
+                    payload: SignPayload {
+                        kind: PayloadKind::Pkcs11,
+                        data: fixed_bytes("pkcs11-digest", 48),
+                        hash_alg: Some("sha384".into()),
+                    },
+                    flags: 0,
+                    session_binds: vec![],
+                    reported: vec![ContextField {
+                        name: "app".into(),
+                        value: "firefox".into(),
+                    }],
+                }),
+            ),
+        ),
+        (
             "sign-response/signature",
             env(
                 "sign-request/ssh-bound",

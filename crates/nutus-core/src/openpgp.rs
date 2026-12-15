@@ -99,7 +99,8 @@ impl HashAlg {
     }
 
     /// PKCS#1 v1.5 DigestInfo prefix (RFC 8017, 9.2 note 1).
-    fn digest_info(self) -> &'static [u8] {
+    #[must_use]
+    pub fn digest_info(self) -> &'static [u8] {
         match self {
             Self::Sha256 => &[
                 0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
