@@ -354,9 +354,13 @@ impl Fallback for NtfyFallback {
                         });
                     let _ = reply.send(r);
                 }
-                // Key material, new keys and TOTP stay on Bluetooth: never sent.
+                // Key material, new keys, TOTP and FIDO stay on Bluetooth: never sent.
                 Command::Request {
-                    msg: Message::ImportKey(_) | Message::RotateKey(_) | Message::TotpRequest(_),
+                    msg:
+                        Message::ImportKey(_)
+                        | Message::RotateKey(_)
+                        | Message::TotpRequest(_)
+                        | Message::CtapRequest(_),
                     reply,
                     ..
                 } => {

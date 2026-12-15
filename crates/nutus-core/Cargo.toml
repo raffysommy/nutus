@@ -13,7 +13,7 @@ default = []
 # vector runner. Never enabled in release builds of the app or the daemon.
 test-vectors = ["openpgp-secret"]
 # Reading `gpg --export-secret-keys` (`nutus gpg import`), laptop only.
-openpgp-secret = ["dep:aes"]
+openpgp-secret = []
 # UniFFI derives on the public message types, for nutus-ffi.
 uniffi = ["dep:uniffi"]
 
@@ -29,11 +29,12 @@ serde.workspace = true
 # Reading ntfy's JSON stream (laptop and phone).
 serde_json.workspace = true
 sha1.workspace = true
-# `gpg --export-secret-keys` (laptop only).
-aes = { workspace = true, optional = true }
+# `gpg --export-secret-keys` (laptop) and FIDO hmac-secret (phone).
+aes.workspace = true
 # Imported keys: PKCS#8 checks and the wrapped Ed25519 signer.
 ed25519-dalek.workspace = true
-p256.workspace = true
+# ecdh: FIDO hmac-secret key agreement.
+p256 = { workspace = true, features = ["ecdh"] }
 p384.workspace = true
 p521.workspace = true
 rsa.workspace = true

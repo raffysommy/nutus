@@ -14,6 +14,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import dev.nutus.app.R
+import dev.nutus.core.fido.FidoApprover
+import dev.nutus.core.fido.FidoView
 import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.proto.Purpose
 import dev.nutus.core.totp.Approver
@@ -61,7 +63,7 @@ class PendingApproval(
  * Asks the user through a high-priority notification whose full-screen
  * intent opens [ApprovalActivity]; unanswered requests time out.
  */
-class Approvals(private val context: Context) : Approver, SshApprover {
+class Approvals(private val context: Context) : Approver, SshApprover, FidoApprover {
     private val nm = context.getSystemService(NotificationManager::class.java)
     private val main = Handler(Looper.getMainLooper())
 
@@ -146,6 +148,34 @@ class Approvals(private val context: Context) : Approver, SshApprover {
             canTrust = false,
             crypto = crypto,
         ) { ok, _, authenticated -> done(ok, if (ok == true) SshApproval(false, authenticated) else null) }
+    }
+
+    override fun ask(laptop: PairedLaptop, view: FidoView, done: (Boolean?) -> Unit) {
+        val c = context
+        val site = view.rpId.removePrefix("ssh:").ifEmpty { view.rpId }
+        val (title, text) = when (view.kind) {
+            FidoView.Kind.REGISTER ->
+                c.getString(R.string.approve_fido_register_title, site) to c.getString(R.string.approve_fido_register_text, laptop.name, view.rpId)
+            FidoView.Kind.SIGN_IN ->
+                c.getString(R.string.approve_fido_sign_in_title, site) to c.getString(R.string.approve_fido_sign_in_text, laptop.name, view.rpId)
+            FidoView.Kind.SELECT ->
+                c.getString(R.string.approve_fido_select_title) to c.getString(R.string.approve_fido_select_text, laptop.name)
+        }
+        post(
+            title = title,
+            text = text,
+            laptop = laptop.name,
+            verified = emptyList(),
+            reported = buildList {
+                if (view.rpId.isNotEmpty()) add(c.getString(R.string.field_site) to view.rpId)
+                view.rpName?.takeIf { it != view.rpId }?.let { add(c.getString(R.string.field_site_name) to it) }
+                view.accounts.forEach { add(c.getString(R.string.field_accounts) to it) }
+            },
+            why = c.getString(R.string.why_fido),
+            warning = null,
+            canTrust = false,
+            crypto = null,
+        ) { ok, _, _ -> done(ok) }
     }
 
     /**

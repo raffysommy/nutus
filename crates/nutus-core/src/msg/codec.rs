@@ -10,10 +10,11 @@
 use ciborium::value::Value;
 
 use super::types::{
-    Alg, ContextField, Envelope, Failure, FailureStatus, Hello, HelloAck, ID_LEN, ImportKey,
-    ImportResult, KeyInfo, KeyOrigin, Keys, LINK_KEY_LEN, ListKeys, Message, PROTOCOL_VERSION,
-    PairConfirm, PayloadKind, Protection, Purpose, RotateKey, RotateResult, SessionBind,
-    SignPayload, SignRequest, SignResponse, Storage, TotpRequest, TotpResponse,
+    Alg, ContextField, CtapRequest, CtapResponse, Envelope, Failure, FailureStatus, Hello,
+    HelloAck, ID_LEN, ImportKey, ImportResult, KeyInfo, KeyOrigin, Keys, LINK_KEY_LEN, ListKeys,
+    Message, PROTOCOL_VERSION, PairConfirm, PayloadKind, Protection, Purpose, RotateKey,
+    RotateResult, SessionBind, SignPayload, SignRequest, SignResponse, Storage, TotpRequest,
+    TotpResponse,
 };
 
 /// Largest encoded message: one Noise message (65535 bytes) minus its tag.
@@ -454,7 +455,14 @@ fn encode_body(msg: &Message) -> Result<Value> {
         Message::SignResponse(SignResponse::Failure(f))
         | Message::TotpResponse(TotpResponse::Failure(f))
         | Message::ImportResult(ImportResult::Failure(f))
-        | Message::RotateResult(RotateResult::Failure(f)) => encode_failure(f),
+        | Message::RotateResult(RotateResult::Failure(f))
+        | Message::CtapResponse(CtapResponse::Failure(f)) => encode_failure(f),
+        Message::CtapRequest(CtapRequest { ctap })
+        | Message::CtapResponse(CtapResponse::Ctap { ctap }) => {
+            let mut m = MapWriter::new();
+            m.bytes(0, ctap);
+            m.finish()
+        }
         Message::RotateKey(r) => {
             check_len("rotate-key.0", &r.key_id, ID_LEN)?;
             let mut m = MapWriter::new();
@@ -606,6 +614,18 @@ fn decode_body(type_id: u64, id: &[u8], body: &Value) -> Result<Message> {
                     code: r.text(0)?,
                     valid_for,
                 })
+            }
+        }
+        64 => {
+            let r = MapReader::new("ctap-request", body)?;
+            Message::CtapRequest(CtapRequest { ctap: r.bytes(0)? })
+        }
+        65 => {
+            let r = MapReader::new("ctap-response", body)?;
+            if let Some(f) = decode_failure(&r)? {
+                Message::CtapResponse(CtapResponse::Failure(f))
+            } else {
+                Message::CtapResponse(CtapResponse::Ctap { ctap: r.bytes(0)? })
             }
         }
         48 => {

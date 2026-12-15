@@ -17,6 +17,7 @@ import dev.nutus.core.proto.ImportResult
 import dev.nutus.core.proto.Message
 import dev.nutus.core.proto.Purpose
 import dev.nutus.core.proto.RotateResult
+import dev.nutus.core.proto.CtapResponse
 import dev.nutus.core.proto.TotpResponse
 import dev.nutus.core.proto.Via
 
@@ -94,9 +95,10 @@ class NtfyLink(
         val notHere = Failure(FailureStatus.Denied, "not over ntfy")
         when (val m = env.msg) {
             is Message.Ping -> reply(Message.Pong)
-            // TOTP accounts (labels, allowed sites) stay off the relay too.
+            // TOTP accounts and passkeys (sites, account names) stay off the relay too.
             is Message.ListKeys -> requests.onRequest(laptop, m, Via.NTFY) { r ->
-                reply(if (r is Message.Keys) Message.Keys(r.v1.copy(keys = r.v1.keys.filter { it.purpose != Purpose.Totp })) else r)
+                val private = setOf(Purpose.Totp, Purpose.Fido)
+                reply(if (r is Message.Keys) Message.Keys(r.v1.copy(keys = r.v1.keys.filter { it.purpose !in private })) else r)
             }
             is Message.SignRequest -> requests.onRequest(laptop, m, Via.NTFY, reply)
             is Message.TotpRequest -> reply(Message.TotpResponse(TotpResponse.Failure(notHere)))
@@ -105,6 +107,8 @@ class NtfyLink(
                 reply(Message.ImportResult(ImportResult.Failure(notHere)))
             }
             is Message.RotateKey -> reply(Message.RotateResult(RotateResult.Failure(notHere)))
+            // A security key is used where the phone is: never through the relay.
+            is Message.CtapRequest -> reply(Message.CtapResponse(CtapResponse.Failure(notHere)))
             else -> return NtfyOutcome.IGNORED
         }
         return NtfyOutcome.ANSWERED

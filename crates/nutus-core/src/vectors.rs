@@ -532,6 +532,34 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
             ),
         ),
         (
+            "ctap-request",
+            env(
+                "ctap-request",
+                // authenticatorGetInfo: the command byte alone.
+                Message::CtapRequest(CtapRequest { ctap: vec![0x04] }),
+            ),
+        ),
+        (
+            "ctap-response/ctap",
+            env(
+                "ctap-request",
+                // CTAP2_OK followed by {1: ["FIDO_2_0"]}.
+                Message::CtapResponse(CtapResponse::Ctap {
+                    ctap: [&[0x00, 0xa1, 0x01, 0x81, 0x68][..], b"FIDO_2_0"].concat(),
+                }),
+            ),
+        ),
+        (
+            "ctap-response/refused",
+            env(
+                "ctap-request",
+                Message::CtapResponse(CtapResponse::Failure(failure(
+                    FailureStatus::Error,
+                    Some("ctap is refused over ntfy"),
+                ))),
+            ),
+        ),
+        (
             "import-key",
             env(
                 "import-key",

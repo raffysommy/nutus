@@ -101,6 +101,7 @@ TYPE_RULE = {
     16: "list-keys-msg", 17: "keys-msg", 18: "sign-request-msg", 19: "sign-response-msg",
     32: "totp-request-msg", 33: "totp-response-msg", 48: "import-key-msg",
     49: "import-result-msg", 50: "rotate-key-msg", 51: "rotate-result-msg",
+    64: "ctap-request-msg", 65: "ctap-response-msg",
 }
 
 # Error vectors that are schema violations rather than encoding errors.

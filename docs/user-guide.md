@@ -250,6 +250,14 @@ the PKCS#11 module: make a key with purpose **Certificates and other apps**
 in the app, then `nutus pkcs11 add "LABEL" --cert CERT.pem`. Details:
 [pkcs11.md](pkcs11.md).
 
+## 11. Passkeys and the phone as a security key (optional, Linux)
+
+The phone can act as a FIDO2 security key: websites register passkeys on
+it, and `ssh-keygen -t ecdsa-sk` keeps an SSH key on it. Give the daemon
+access to `/dev/uhid`, run `nutus fido on`, and choose a USB security key
+when the browser asks. Each registration and sign-in is approved on the
+phone. Details and the trade-off of the `/dev/uhid` rule: [fido.md](fido.md).
+
 ## Everyday use
 
 - **Approvals**: when the phone needs you, a full-screen request shows what

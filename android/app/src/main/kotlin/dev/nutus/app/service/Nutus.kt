@@ -30,6 +30,8 @@ data class UiState(
     val notice: String? = null,
     val totpAccounts: List<TotpAccount> = emptyList(),
     val sshKeys: List<SshKey> = emptyList(),
+    /** Passkeys and security-key credentials. */
+    val fidoCredentials: List<dev.nutus.core.fido.FidoCredential> = emptyList(),
     /** Kill switch: automatic approvals paused. */
     val paused: Boolean = false,
     /** Away from Bluetooth: push distributor chosen, and laptops with an endpoint (pairing id hex). */

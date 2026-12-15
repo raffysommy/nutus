@@ -37,6 +37,7 @@ import dev.nutus.app.audit.AuditLog
 import dev.nutus.app.ble.Advertiser
 import dev.nutus.app.ble.GattServer
 import dev.nutus.app.keys.PhoneKeys
+import dev.nutus.app.keys.FidoKeys
 import dev.nutus.app.keys.SshKeys
 import dev.nutus.app.keys.TotpStore
 import dev.nutus.app.keys.Vault
@@ -61,6 +62,7 @@ import dev.nutus.core.proto.Keys
 import dev.nutus.core.proto.Protection
 import dev.nutus.core.proto.Purpose
 import dev.nutus.core.proto.Via
+import dev.nutus.core.fido.FidoResponder
 import dev.nutus.core.ssh.SshResponder
 import dev.nutus.core.totp.TotpResponder
 import java.io.File
@@ -82,6 +84,8 @@ class NutusService : Service() {
     private lateinit var adv: Advertiser
     private lateinit var totp: TotpStore
     private lateinit var signKeys: SshKeys
+    private lateinit var fidoKeys: FidoKeys
+    private lateinit var fido: FidoResponder
     private lateinit var ssh: SshResponder
     private lateinit var responder: TotpResponder
     /** When a laptop was last connected (elapsed realtime), for the advertising interval. */
@@ -121,6 +125,7 @@ class NutusService : Service() {
             // Test hook, debug builds only: `adb shell run-as dev.nutus.app touch files/force-wrapped-ed25519`.
             val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
             signKeys = SshKeys(vault) { debuggable && java.io.File(filesDir, "force-wrapped-ed25519").exists() }
+            fidoKeys = FidoKeys(vault)
         } catch (e: Exception) {
             Log.e(TAG, "cannot load keys", e)
             Nutus.update { it.copy(error = "Cannot load this phone's keys: ${e.message}") }
@@ -158,6 +163,22 @@ class NutusService : Service() {
                 audit.totp(e)
                 saveUsage()
             },
+        )
+        fido = FidoResponder(
+            vault = object : dev.nutus.core.fido.FidoVault by fidoKeys {
+                override fun create(
+                    rpId: String,
+                    user: dev.nutus.core.proto.FidoUser,
+                    discoverable: Boolean,
+                    credProtect: Int,
+                    replaces: dev.nutus.core.fido.FidoCredential?,
+                ) = fidoKeys.create(rpId, user, discoverable, credProtect, replaces).also {
+                    Nutus.update { s -> s.copy(fidoCredentials = fidoKeys.all) }
+                }
+            },
+            approver = approvals,
+            now = ::networkTime,
+            record = audit::fido,
         )
         keyRequests = KeyRequests(
             keys = signKeys,
@@ -224,6 +245,7 @@ class NutusService : Service() {
                 keystoreBacked = keys.keystoreBacked,
                 totpAccounts = totp.all,
                 sshKeys = signKeys.all,
+                fidoCredentials = fidoKeys.all,
                 paused = settings.paused,
             )
         }
@@ -320,6 +342,11 @@ class NutusService : Service() {
         Nutus.update { it.copy(sshKeys = signKeys.all) }
     }
 
+    fun removeFido(idHex: String) = worker.execute {
+        fidoKeys.remove(idHex)
+        Nutus.update { it.copy(fidoCredentials = fidoKeys.all) }
+    }
+
     fun forgetHost(idHex: String, fingerprint: String) = worker.execute {
         signKeys.forgetHost(idHex, fingerprint)
         Nutus.update { it.copy(sshKeys = signKeys.all) }
@@ -370,10 +397,12 @@ class NutusService : Service() {
     private val requests = RequestHandler { laptop, msg, via, reply ->
         when (msg) {
             is Message.ListKeys -> reply(
-                Message.Keys(Keys(responder.keys(msg.v1.purpose).keys + ssh.keys(msg.v1.purpose))),
+                Message.Keys(Keys(responder.keys(msg.v1.purpose).keys + ssh.keys(msg.v1.purpose) + fido.keys(msg.v1.purpose).keys)),
             )
             is Message.TotpRequest -> responder.request(laptop, msg.v1, via) { reply(Message.TotpResponse(it)) }
             is Message.SignRequest -> ssh.request(laptop, msg.v1, via) { reply(Message.SignResponse(it)) }
+            // Proximity only: NtfyLink refuses it, and the responder checks again.
+            is Message.CtapRequest -> fido.request(laptop, msg.v1, via) { reply(Message.CtapResponse(it)) }
             // Proximity only: NtfyLink refuses these before they get here.
             is Message.ImportKey -> if (via == Via.BLE) {
                 keyRequests.import(laptop, msg.v1) { reply(Message.ImportResult(it)) }

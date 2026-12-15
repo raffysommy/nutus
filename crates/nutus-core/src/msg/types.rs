@@ -186,6 +186,10 @@ pub enum Message {
     RotateKey(RotateKey),
     /// 51
     RotateResult(RotateResult),
+    /// 64
+    CtapRequest(CtapRequest),
+    /// 65
+    CtapResponse(CtapResponse),
 }
 
 impl Message {
@@ -208,6 +212,8 @@ impl Message {
             Self::ImportResult(_) => 49,
             Self::RotateKey(_) => 50,
             Self::RotateResult(_) => 51,
+            Self::CtapRequest(_) => 64,
+            Self::CtapResponse(_) => 65,
         }
     }
 }
@@ -427,6 +433,30 @@ pub struct TotpRequest {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TotpResponse {
     Code { code: String, valid_for: u32 },
+    Failure(Failure),
+}
+
+/// CtapRequest: `{0: ctap}`. One CTAP2 authenticator request relayed from
+/// the laptop's virtual security key: the command byte followed by its CBOR
+/// parameters, exactly as the browser sent it. BLE only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CtapRequest {
+    #[serde(with = "hexser")]
+    pub ctap: Vec<u8>,
+}
+
+/// CtapResponse: `{0: ctap}`, the CTAP2 response (status byte followed by
+/// its CBOR), or a failure when the phone does not act as an authenticator
+/// at all (for example over ntfy). CTAP errors travel inside `ctap`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum CtapResponse {
+    Ctap {
+        #[serde(with = "hexser")]
+        ctap: Vec<u8>,
+    },
     Failure(Failure),
 }
 
