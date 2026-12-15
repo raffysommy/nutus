@@ -971,6 +971,36 @@ pub fn ntfy_resp_topic(pairing_key: Vec<u8>) -> Result<String, NutusError> {
     Ok(nutus_core::ntfy::resp_topic(&pairing_key)?)
 }
 
+/// The pairing's `req` topic on its ntfy server (`ntfy.md`).
+#[uniffi::export]
+pub fn ntfy_req_topic(pairing_key: Vec<u8>) -> Result<String, NutusError> {
+    Ok(nutus_core::ntfy::req_topic(&pairing_key)?)
+}
+
+/// The frame or attachment in one line of ntfy's JSON stream from `server`.
+#[uniffi::export]
+pub fn ntfy_parse_line(line: String, server: String) -> Option<nutus_core::ntfy::NtfyItem> {
+    nutus_core::ntfy::parse_line(&line, &server)
+}
+
+/// An attachment body as a frame, if it is one.
+#[uniffi::export]
+pub fn ntfy_decode_body(body: Vec<u8>) -> Option<Vec<u8>> {
+    nutus_core::ntfy::decode_body(&body)
+}
+
+/// Largest body or attachment read from ntfy, in bytes.
+#[uniffi::export]
+pub fn ntfy_max_body_len() -> u64 {
+    nutus_core::ntfy::MAX_BODY_LEN as u64
+}
+
+/// How far back the phone reads the `req` topic: the freshness window.
+#[uniffi::export]
+pub fn ntfy_fresh_secs() -> u64 {
+    nutus_core::ntfy::FRESH_SECS
+}
+
 /// Whether the laptop may post requests to `url` (`ntfy.md`).
 #[uniffi::export]
 pub fn ntfy_check_endpoint(url: String) -> Result<(), NutusError> {

@@ -8,6 +8,10 @@ import dev.nutus.app.service.Nutus
 import dev.nutus.app.service.NutusService
 import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.ntfyCheckEndpoint
+import dev.nutus.core.ntfyDecodeBody
+import dev.nutus.core.ntfyMaxBodyLen
+import dev.nutus.core.ntfyParseLine
+import dev.nutus.core.proto.NtfyItem
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
@@ -22,7 +26,8 @@ import org.unifiedpush.android.connector.keys.KeyManager
 /**
  * UnifiedPush (`protocol/ntfy.md`): one registration per paired laptop,
  * whose instance is the pairing id. The endpoint goes to the laptop in the
- * next BLE session (HelloAck); requests arrive as push messages.
+ * next BLE session (HelloAck). A push message is only a wake: the requests
+ * wait on the pairing's `req` topic, read with [poll].
  */
 object Push {
     private const val TAG = "nutus.push"
@@ -81,7 +86,54 @@ object Push {
     }
 
     /**
-     * The payloads are Noise frames already: no Web Push encryption, so no
+     * The frames published to `topic` on the laptop's ntfy server since
+     * `since` (unix time), attachments included (only from that server).
+     * Blocking: call off the main thread.
+     */
+    fun poll(laptop: PairedLaptop, topic: String, since: Long): List<ByteArray> {
+        val server = laptop.ntfy.trimEnd('/')
+        val max = ntfyMaxBodyLen().toInt()
+        val lines = get(URL("$server/$topic/json?poll=1&since=$since"), 16 * max)
+            ?.toString(Charsets.UTF_8)?.lineSequence() ?: return emptyList()
+        return lines.filter { it.isNotBlank() }.mapNotNull { line ->
+            when (val item = ntfyParseLine(line, server)) {
+                is NtfyItem.Frame -> item.frame
+                is NtfyItem.Attachment -> get(URL(item.url), max)?.let { ntfyDecodeBody(it) }
+                null -> null
+            }
+        }.toList()
+    }
+
+    /** The body at `url`, if the server answers 2xx within `max` bytes. */
+    private fun get(url: URL, max: Int): ByteArray? {
+        val c = url.openConnection() as HttpURLConnection
+        return try {
+            c.connectTimeout = 10_000
+            c.readTimeout = 15_000
+            c.instanceFollowRedirects = false
+            val code = c.responseCode
+            if (code !in 200..299) {
+                Log.w(TAG, "ntfy answered HTTP $code")
+                return null
+            }
+            c.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > max) return null
+                }
+                out.toByteArray()
+            }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /**
+     * Push messages are content-free wakes: no Web Push encryption, so no
      * Keystore keys for it either. Messages arrive with `decrypted = false`.
      */
     private object NoWebPushKeys : KeyManager {
@@ -108,12 +160,12 @@ class NutusPushService : PushService() {
     override fun onMessage(message: PushMessage, instance: String) {
         val s = Nutus.service
         if (s != null) {
-            s.onPush(instance, message.content)
+            s.onWake(instance)
             return
         }
-        // Not running (updated, or stopped by the system): start it; it takes the push.
+        // Not running (updated, or stopped by the system): start it; it takes the wake.
         Log.i(TAG, "push message: starting the nutus service")
-        Nutus.queuePush(instance, message.content)
+        Nutus.queueWake(instance)
         runCatching { NutusService.start(this) }.onFailure { Log.w(TAG, "cannot start the service: $it") }
     }
 
