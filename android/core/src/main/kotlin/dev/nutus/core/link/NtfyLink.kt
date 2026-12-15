@@ -5,6 +5,8 @@ import dev.nutus.core.Identity
 import dev.nutus.core.NtfyReplayCache
 import dev.nutus.core.decodeEnvelope
 import dev.nutus.core.encodeEnvelope
+import dev.nutus.core.ntfyFreshSecs
+import dev.nutus.core.ntfyReqTopic
 import dev.nutus.core.ntfyRespTopic
 import dev.nutus.core.onewayOpen
 import dev.nutus.core.onewaySeal
@@ -18,14 +20,14 @@ import dev.nutus.core.proto.RotateResult
 import dev.nutus.core.proto.TotpResponse
 import dev.nutus.core.proto.Via
 
-/** What happened to one push message, for logs and tests. */
+/** What happened to one request frame, for logs and tests. */
 enum class NtfyOutcome { ANSWERED, UNKNOWN_LAPTOP, UNREADABLE, STALE_OR_REPLAYED, IGNORED }
 
 /**
- * The phone's side of the ntfy transport (`protocol/ntfy.md`): a request
- * arrives as a UnifiedPush message for the instance of one pairing, the
- * answer goes to that pairing's `resp` topic. Everything about the message
- * is checked here; the relay is untrusted.
+ * The phone's side of the ntfy transport (`protocol/ntfy.md`): a push
+ * message for the instance of one pairing is only a wake; the requests wait
+ * on that pairing's `req` topic and the answers go to its `resp` topic.
+ * Everything about a request is checked here; the relay is untrusted.
  */
 class NtfyLink(
     private val identity: Identity,
@@ -33,12 +35,46 @@ class NtfyLink(
     private val requests: RequestHandler,
     /** Publishes `frame` to `topic` on the laptop's ntfy server (off the caller's thread). */
     private val post: (laptop: PairedLaptop, topic: String, frame: ByteArray) -> Unit,
+    /**
+     * The frames published to `topic` on the laptop's ntfy server since
+     * `since` (unix time); blocking, so call [onWake] off the main thread.
+     */
+    private val fetch: (laptop: PairedLaptop, topic: String, since: Long) -> List<ByteArray>,
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
+    private val sleep: (Long) -> Unit = { Thread.sleep(it) },
 ) {
     private val replay = NtfyReplayCache()
 
-    /** Handles the push message `frame` for UnifiedPush instance `instance` (a pairing id). */
-    fun onPush(instance: String, frame: ByteArray): NtfyOutcome {
+    /**
+     * A wake for push instance `instance` (a pairing id); its content does
+     * not matter. Reads the pairing's `req` topic over the freshness window
+     * and handles each frame; ones already answered are dropped as replays.
+     */
+    fun onWake(instance: String): List<NtfyOutcome> {
+        val laptop = laptops().firstOrNull { it.idHex == instance } ?: return listOf(NtfyOutcome.UNKNOWN_LAPTOP)
+        val topic = ntfyReqTopic(laptop.pairingKey)
+        val outcomes = mutableListOf<NtfyOutcome>()
+        // ntfy.sh may take about a second to make a published message
+        // readable, and a Firebase wake can be quicker: read again a few
+        // times while nothing new turns up.
+        for (wait in RETRY_MS) {
+            sleep(wait)
+            // A little more than the window, for clock skew against the server.
+            val since = now() - ntfyFreshSecs().toLong() - 10
+            val round = fetch(laptop, topic, since).map { onFrame(instance, it) }
+            outcomes += round
+            if (round.any { it != NtfyOutcome.STALE_OR_REPLAYED }) break
+        }
+        return outcomes
+    }
+
+    companion object {
+        /** Pauses before each read of the `req` topic after a wake. */
+        val RETRY_MS = longArrayOf(0, 1000, 2000, 3000)
+    }
+
+    /** Handles the request frame `frame` read from the `req` topic of pairing `instance`. */
+    fun onFrame(instance: String, frame: ByteArray): NtfyOutcome {
         val laptop = laptops().firstOrNull { it.idHex == instance } ?: return NtfyOutcome.UNKNOWN_LAPTOP
         val env = try {
             decodeEnvelope(onewayOpen(identity, laptop.peer.x25519, frame))

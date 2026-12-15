@@ -137,12 +137,13 @@ A loopback implementation exists for tests. Every request carries the transport 
 ### ntfy (fallback over the internet)
 
 - **Server:** configurable, default `https://ntfy.sh`; a self-hosted ntfy (one Go binary) is recommended to keep metadata away from third parties.
-- **Requests:** go to the phone's UnifiedPush endpoint for the pairing. The distributor (such as the ntfy app) chooses that URL, so the phone reports it to the laptop in `HelloAck` in every BLE session; the laptop accepts only `https` endpoints (`protocol/ntfy.md`).
-- **Responses:** one topic per pairing, `resp`, named base32(HMAC(pairing key, "nutus/1/ntfy-resp")) cut to 32 characters, on the server from the pairing QR. Names are not secret; security comes from the Noise layer.
-- **Laptop:** posts requests to the endpoint and subscribes to `resp` through the JSON stream endpoint. Key listings use the cached keys while the phone is away, so they cost no push message.
-- **Phone:** registers as a UnifiedPush client, one registration per paired laptop, so it is woken without its own always-on connection. It publishes responses with HTTP POST. The service runs with Bluetooth off, and pushes that arrive before it runs are queued for it.
+- **Requests:** published to the pairing's `req` topic, followed by a content-free *wake* to the phone's push address: the UnifiedPush endpoint the distributor (such as the ntfy app) chose, which the phone reports to the laptop in `HelloAck` in every BLE session. The laptop accepts only `https` endpoints. On a wake, the phone reads the `req` topic and answers (`protocol/ntfy.md`).
+- **Topics:** two per pairing on the server from the pairing QR, `req` and `resp`, named base32(HMAC(pairing key, "nutus/1/ntfy-req" or "nutus/1/ntfy-resp")) cut to 32 characters. Names are not secret; security comes from the Noise layer.
+- **Laptop:** publishes requests to `req`, wakes the phone, and subscribes to `resp` through the JSON stream endpoint. Key listings use the cached keys while the phone is away, so they cost no push message.
+- **Phone:** registers as a UnifiedPush client, one registration per paired laptop, so it is woken without its own always-on connection. On a wake it polls `req` (`poll=1`) and publishes responses with HTTP POST. The service runs with Bluetooth off, and pushes that arrive before it runs are queued for it.
+- **Firebase (gms build):** the `gms` flavor also reports a `push-address` of kind `fcm` in `HelloAck` (its FCM token and the relay of its build). The laptop prefers it: `POST <relay>/wake` with the token; the relay (`relay/`, a Cloudflare Worker holding the service-account key as a secret, storing nothing, rate-limited per token and per IP) sends an empty high-priority data message. One token per app, so a Firebase wake makes the phone read the `req` topic of every paired laptop. The `foss` flavor has no Google code; the Firebase dependency is `gmsImplementation` only, and its config is read from `google-services.json` without Google's Gradle plugin. Licence: `COPYING.gms`.
 - **Setup and self-hosting:** `docs/ntfy.md`.
-- **Size:** requests stay under 4 KB. SSH sign data, SSHSIG blobs and OpenPGP digests all fit.
+- **Size:** the wake carries no data, so the push message limit (4 KB) does not apply. Published frames go up to 48 KiB (64 KiB of base64); bodies over the server's message limit become attachments, read only from the same server.
 - **Timeouts:** a request expires after 60 s over ntfy and 30 s over BLE; the phone refuses expired requests.
 - **Disabled over ntfy:** TOTP, key import and rotation. They rely on proximity; the daemon never sends them over ntfy, and the phone refuses them there. TOTP accounts are also left out of key lists sent over ntfy, and the laptop refuses TOTP requests without a BLE session rather than send them.
 
@@ -389,7 +390,7 @@ nutus/
 
 ## Implementation phases
 
-Fourteen phases, each ending in something usable and testable; TOTP comes right after the transport because it gives the most day-to-day value for the least code. Estimates are part-time effort with Claude Code doing most of the typing.
+Fifteen phases, each ending in something usable and testable; TOTP comes right after the transport because it gives the most day-to-day value for the least code. Estimates are part-time effort with Claude Code doing most of the typing.
 
 Instructions for Claude Code: implement one phase at a time, keep the protocol directory as the source of truth, add test vectors before changing any message, and do not start a phase until the previous one meets its acceptance criteria.
 
@@ -425,6 +426,8 @@ Instructions for Claude Code: implement one phase at a time, keep the protocol d
     - Done when: Firefox completes a TLS client-certificate login and `cosign sign` works with a PKCS#11 key URI.
 14) **Phase 13 — Walk-away lock (1–2 days).** When the BLE session to the phone has been lost for a configurable time (30 s by default), the daemon locks the screen: `loginctl lock-session` on Linux, the system lock on macOS and Windows. Convenience only, not a security boundary; unlocking stays with the operating system.
     - Done when: walking away with the phone locks the laptop within the configured time, and a brief BLE dropout does not.
+15) **Phase 14 — Wake-up pushes and a Google build (1–2 weeks).** Decided 2026-12-15, ahead of Phases 9–13. Requests over ntfy become two steps: the laptop publishes the frame to the pairing's `req` topic, then sends a content-free wake to the phone's push address; the phone polls the `req` topic and answers as before. The push carries no data, so its size limit (4096 bytes, which large RSA keys or forwarded agents exceed) and Web Push encryption stop mattering. A second build flavor, `gms`, receives the wake through Firebase Cloud Messaging: the phone reports its FCM token over BLE, the laptop asks a small relay (holding the Firebase service-account key; stores nothing; rate-limited per token and per IP) to send an empty high-priority message. The F-Droid flavor `foss` keeps UnifiedPush and has no Google code; the `gms` flavor links Google's library under a GPL exception and ships on GitHub releases. Same application id and signing key, so a user can switch flavors without losing keys.
+    - Done when: an SSH login with RSA-4096 keys through a forwarded agent succeeds over ntfy (`foss`); a signature succeeds through Firebase with no ntfy app installed (`gms`); with `gms` and no laptop nearby, the phone shows no persistent push connection in its battery stats.
 
 ### Future work: iOS
 
@@ -450,7 +453,7 @@ Ideas that reuse the same phone-as-approver core, not yet scheduled; ordered by 
 | Wear OS approvals | Approve from the watch; keys stay on the phone | 1–2 weeks |
 | Two-person approvals | Critical operations (release signing, production deploys) need approval from two paired phones | 1–2 weeks, after several-phones support |
 | Virtual PIV smart card | A PC/SC smart card through `vpcd`, for everything that speaks PIV, including Windows smart-card logon | 2–3 weeks |
-| Built-in ntfy connection, and native FCM | Away-from-Bluetooth requests without installing a distributor: the app's foreground service subscribes to a derived `req` topic itself (one keepalive connection, only while no BLE session), or a Play build uses Firebase through a small relay holding the Firebase key (no keepalive, but Play Services, a relay to run, and a GPL exception for the Firebase library). Today the Play build of the ntfy app already delivers ntfy.sh pushes through Firebase | 1–3 days |
+| Built-in ntfy connection | Away-from-Bluetooth requests in the `foss` flavor without installing a distributor: the app's foreground service subscribes to the `req` topic itself (one keepalive connection, only while no BLE session, optionally only for some hours). Native FCM moved to Phase 14 | 1–3 days |
 
 ## Decisions and open questions
 

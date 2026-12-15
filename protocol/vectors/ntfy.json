@@ -1,13 +1,15 @@
 {
   "format": 1,
-  "description": "ntfy transport (protocol/ntfy.md): resp topic names, a sequence of requests through one replay cache, endpoint validation.",
+  "description": "ntfy transport (protocol/ntfy.md): req and resp topic names, a sequence of requests through one replay cache, endpoint validation, attachment URLs.",
   "topics": [
     {
       "pairing_key": "d9beab15f4fbc9a5b87eb15a7aee560af1565f18defb3e43854b1e5525803511",
+      "req_topic": "lsbig2snoi5v5fontzzy7bls4o27celo",
       "resp_topic": "nwubifqkna5qozn6g3ngdqhr52tj37w4"
     },
     {
       "pairing_key": "9d9f4ce2ee1613ffd5df0ac8fceb84782aa06f741d576cee4080b5a6b00a6ef4",
+      "req_topic": "xovmjm22sn7nk4hykag43t45aycz7ytf",
       "resp_topic": "fe4tsqn4nj2kssfco6llddmwoschzbli"
     }
   ],
@@ -110,6 +112,53 @@
     },
     {
       "url": "ntfy.sh/up",
+      "ok": false
+    }
+  ],
+  "attachments": [
+    {
+      "server": "https://ntfy.sh",
+      "url": "https://ntfy.sh/file/AbC123.txt",
+      "ok": true
+    },
+    {
+      "server": "https://ntfy.sh/",
+      "url": "https://ntfy.sh/file/AbC123.txt",
+      "ok": true
+    },
+    {
+      "server": "https://push.example.org:8443",
+      "url": "https://push.example.org:8443/file/x",
+      "ok": true
+    },
+    {
+      "server": "https://ntfy.sh",
+      "url": "https://ntfy.sh.example.org/file/x",
+      "ok": false
+    },
+    {
+      "server": "https://ntfy.sh",
+      "url": "http://ntfy.sh/file/x",
+      "ok": false
+    },
+    {
+      "server": "https://ntfy.sh",
+      "url": "https://ntfy.sh:8443/file/x",
+      "ok": false
+    },
+    {
+      "server": "https://ntfy.sh",
+      "url": "https://example.org/https://ntfy.sh/x",
+      "ok": false
+    },
+    {
+      "server": "https://ntfy.sh",
+      "url": "https://ntfy.sh/",
+      "ok": false
+    },
+    {
+      "server": "https://ntfy.sh",
+      "url": "https://ntfy.sh/file/a b",
       "ok": false
     }
   ]

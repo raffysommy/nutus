@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The ntfy transport's pure parts (`protocol/ntfy.md`): the `resp` topic
-//! name, freshness and replay checks, endpoint validation.
+//! The ntfy transport's pure parts (`protocol/ntfy.md`): the `req` and
+//! `resp` topic names, freshness and replay checks, endpoint validation,
+//! reading ntfy's JSON stream.
 
 use std::collections::HashMap;
 
@@ -9,8 +10,13 @@ use sha2::Sha256;
 
 use crate::msg::LINK_KEY_LEN;
 
+/// HMAC label of the `req` topic.
+pub const REQ_LABEL: &[u8] = b"nutus/1/ntfy-req";
 /// HMAC label of the `resp` topic.
 pub const RESP_LABEL: &[u8] = b"nutus/1/ntfy-resp";
+/// The body of a wake sent to the phone's push address. The phone ignores
+/// the content of push messages: any of them is a wake.
+pub const WAKE: &[u8] = b"wake";
 /// Topic name length in characters.
 pub const TOPIC_LEN: usize = 32;
 /// A message's `ts` must be within this many seconds of the receiver's clock.
@@ -19,8 +25,10 @@ pub const FRESH_SECS: u64 = 120;
 pub const REPLAY_SECS: u64 = 2 * FRESH_SECS;
 /// How long the laptop waits for a response over ntfy.
 pub const REQUEST_LIMIT_SECS: u64 = 60;
-/// Largest request frame (the UnifiedPush message limit).
-pub const MAX_REQUEST_LEN: usize = 4096;
+/// Largest published body (a frame in base64), and largest attachment read.
+pub const MAX_BODY_LEN: usize = 64 * 1024;
+/// Largest frame: its base64 fits in [`MAX_BODY_LEN`].
+pub const MAX_FRAME_LEN: usize = MAX_BODY_LEN / 4 * 3;
 
 /// Why a message or endpoint was refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -49,15 +57,26 @@ impl NtfyError {
     }
 }
 
-/// The `resp` topic of a pairing: the first 32 characters of lowercase,
-/// unpadded base32 of HMAC-SHA256(pairing key, [`RESP_LABEL`]).
+/// The `req` topic of a pairing (requests, laptop → phone): the first 32
+/// characters of lowercase, unpadded base32 of HMAC-SHA256(pairing key,
+/// [`REQ_LABEL`]).
+pub fn req_topic(pairing_key: &[u8]) -> Result<String, NtfyError> {
+    topic(pairing_key, REQ_LABEL)
+}
+
+/// The `resp` topic of a pairing (responses, phone → laptop): as
+/// [`req_topic`] with [`RESP_LABEL`].
 pub fn resp_topic(pairing_key: &[u8]) -> Result<String, NtfyError> {
+    topic(pairing_key, RESP_LABEL)
+}
+
+fn topic(pairing_key: &[u8], label: &[u8]) -> Result<String, NtfyError> {
     if pairing_key.len() != LINK_KEY_LEN {
         return Err(NtfyError::BadKey);
     }
     let mut mac =
         <Hmac<Sha256> as KeyInit>::new_from_slice(pairing_key).map_err(|_| NtfyError::BadKey)?;
-    mac.update(RESP_LABEL);
+    mac.update(label);
     let mut t = base32(&mac.finalize().into_bytes());
     t.truncate(TOPIC_LEN);
     Ok(t)
@@ -150,6 +169,59 @@ pub fn check_endpoint(url: &str) -> Result<(), NtfyError> {
     Ok(())
 }
 
+/// What one line of ntfy's JSON stream (`GET <server>/<topic>/json`) holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum NtfyItem {
+    /// A frame published inline.
+    Frame { frame: Vec<u8> },
+    /// A frame published as an attachment: read `url` (on the same server)
+    /// and pass its body to [`decode_body`].
+    Attachment { url: String },
+}
+
+/// The frame or attachment in one line of ntfy's JSON stream from
+/// `server`; `None` for other events, malformed lines, attachments on
+/// another host, and bodies that are not base64 frames.
+#[must_use]
+pub fn parse_line(line: &str, server: &str) -> Option<NtfyItem> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if v.get("event")?.as_str()? != "message" {
+        return None;
+    }
+    if let Some(url) = v.get("attachment").and_then(|a| a.get("url")) {
+        let url = url.as_str()?;
+        return attachment_allowed(url, server).then(|| NtfyItem::Attachment {
+            url: url.to_owned(),
+        });
+    }
+    decode_body(v.get("message")?.as_str()?.as_bytes()).map(|frame| NtfyItem::Frame { frame })
+}
+
+/// A published body (or attachment) as a frame: base64, at most
+/// [`MAX_BODY_LEN`] bytes.
+#[must_use]
+pub fn decode_body(body: &[u8]) -> Option<Vec<u8>> {
+    use base64ct::{Base64, Encoding};
+    if body.len() > MAX_BODY_LEN {
+        return None;
+    }
+    let text = std::str::from_utf8(body).ok()?.trim();
+    Base64::decode_vec(text).ok().filter(|f| !f.is_empty())
+}
+
+/// An attachment URL must be on the server the topic is read from: it
+/// starts with `<server>/` (scheme, host and port included).
+#[must_use]
+pub fn attachment_allowed(url: &str, server: &str) -> bool {
+    let base = server.trim_end_matches('/');
+    !base.is_empty()
+        && url.len() > base.len() + 1
+        && url.starts_with(base)
+        && url.as_bytes()[base.len()] == b'/'
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// The host of `host[:port]/path…`.
 fn authority_host(rest: &str) -> &str {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -189,6 +261,72 @@ mod tests {
         );
         assert_ne!(t, resp_topic(&[8; 32]).unwrap());
         assert_eq!(resp_topic(&[7; 31]), Err(NtfyError::BadKey));
+    }
+
+    #[test]
+    fn req_and_resp_topics_differ() {
+        let k = [7; 32];
+        assert_ne!(req_topic(&k).unwrap(), resp_topic(&k).unwrap());
+        assert_eq!(req_topic(&k).unwrap().len(), TOPIC_LEN);
+        assert_eq!(req_topic(&[7; 31]), Err(NtfyError::BadKey));
+    }
+
+    #[test]
+    fn stream_lines() {
+        let s = "https://ntfy.sh";
+        let frame = |b64: &str| {
+            format!(r#"{{"id":"x","time":1,"event":"message","topic":"t","message":"{b64}"}}"#)
+        };
+        assert_eq!(
+            parse_line(&frame("AQID"), s),
+            Some(NtfyItem::Frame {
+                frame: vec![1, 2, 3]
+            })
+        );
+        // Other events, bad base64, empty bodies, junk.
+        assert_eq!(parse_line(r#"{"event":"open","topic":"t"}"#, s), None);
+        assert_eq!(parse_line(r#"{"event":"keepalive"}"#, s), None);
+        assert_eq!(parse_line(&frame("not base64!"), s), None);
+        assert_eq!(parse_line(&frame(""), s), None);
+        assert_eq!(parse_line("not json", s), None);
+        // Attachments only on the same server.
+        let att = |u: &str| {
+            format!(r#"{{"event":"message","message":"x","attachment":{{"url":"{u}"}}}}"#)
+        };
+        assert_eq!(
+            parse_line(&att("https://ntfy.sh/file/abc.txt"), s),
+            Some(NtfyItem::Attachment {
+                url: "https://ntfy.sh/file/abc.txt".into()
+            })
+        );
+        assert_eq!(
+            parse_line(&att("https://ntfy.sh/file/abc.txt"), "https://ntfy.sh/"),
+            Some(NtfyItem::Attachment {
+                url: "https://ntfy.sh/file/abc.txt".into()
+            })
+        );
+        for other in [
+            "https://ntfy.sh.evil.com/file/a",
+            "http://ntfy.sh/file/a",
+            "https://ntfy.sh:8443/file/a",
+            "https://evil.com/https://ntfy.sh/a",
+            "https://ntfy.sh/",
+            "https://ntfy.sh",
+        ] {
+            assert_eq!(parse_line(&att(other), s), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn body_limits() {
+        use base64ct::{Base64, Encoding};
+        let max = vec![9; MAX_FRAME_LEN];
+        let b64 = Base64::encode_string(&max);
+        assert!(b64.len() <= MAX_BODY_LEN);
+        assert_eq!(decode_body(b64.as_bytes()), Some(max));
+        let over = "A".repeat(MAX_BODY_LEN + 4);
+        assert_eq!(decode_body(over.as_bytes()), None);
+        assert_eq!(decode_body(b"  AQID\n"), Some(vec![1, 2, 3]));
     }
 
     #[test]

@@ -33,7 +33,8 @@ locked for a while) needs a tap and your fingerprint first.
 - 📦 **Bring your keys**: move an existing SSH or GnuPG key onto the phone;
   it keeps its fingerprint, so nothing changes on your servers or GitHub.
 - 📡 **Away from Bluetooth** (optional): when the phone isn't nearby, SSH
-  and Git requests can reach it through a push server (ntfy).
+  and Git requests can reach it through a push server (ntfy), woken by
+  UnifiedPush or, in the Google build, by Firebase.
 
 ## Why trust it
 

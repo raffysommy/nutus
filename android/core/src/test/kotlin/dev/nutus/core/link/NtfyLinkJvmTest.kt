@@ -4,6 +4,7 @@ package dev.nutus.core.link
 import dev.nutus.core.Identity
 import dev.nutus.core.decodeEnvelope
 import dev.nutus.core.encodeEnvelope
+import dev.nutus.core.ntfyReqTopic
 import dev.nutus.core.ntfyRespTopic
 import dev.nutus.core.onewayOpen
 import dev.nutus.core.onewaySeal
@@ -37,6 +38,9 @@ class NtfyLinkJvmTest {
     private var clock = 1_800_000_000L
 
     private val posted = mutableListOf<Triple<String, String, ByteArray>>()
+    private val fetched = mutableListOf<Triple<String, String, Long>>()
+    /** What the `req` topic holds. */
+    private val reqTopic = mutableListOf<ByteArray>()
     private val handled = mutableListOf<Pair<Message, Via>>()
     private val link = NtfyLink(
         identity = phone,
@@ -46,8 +50,11 @@ class NtfyLinkJvmTest {
             reply(Message.Keys(Keys(listOf(key(Purpose.SshAuth), key(Purpose.Totp), key(Purpose.GitSsh)))))
         },
         post = { l, topic, frame -> posted += Triple(l.ntfy, topic, frame) },
+        fetch = { l, topic, since -> fetched += Triple(l.ntfy, topic, since); reqTopic.toList() },
         now = { clock },
+        sleep = { slept += it },
     )
+    private val slept = mutableListOf<Long>()
 
     private fun key(purpose: Purpose) = KeyInfo(
         ByteArray(16), Alg.EcdsaP256, purpose, Protection.PerUse, Storage.StrongBox, KeyOrigin.Generated,
@@ -67,11 +74,11 @@ class NtfyLinkJvmTest {
 
     @Test
     fun pingAndRequestsAreAnswered() {
-        assertEquals(NtfyOutcome.ANSWERED, link.onPush(laptop.idHex, request(Message.Ping, id = 1)))
+        assertEquals(NtfyOutcome.ANSWERED, link.onFrame(laptop.idHex, request(Message.Ping, id = 1)))
         val pong = answer()
         assertEquals(Message.Pong, pong.msg)
         assertArrayEquals(ByteArray(16) { 1 }, pong.id)
-        assertEquals(NtfyOutcome.ANSWERED, link.onPush(laptop.idHex, request(Message.ListKeys(ListKeys(null)), id = 2)))
+        assertEquals(NtfyOutcome.ANSWERED, link.onFrame(laptop.idHex, request(Message.ListKeys(ListKeys(null)), id = 2)))
         assertTrue(answer().msg is Message.Keys)
         // The handler learns the request came over ntfy: its policy differs.
         assertEquals(Via.NTFY, handled.single().second)
@@ -79,13 +86,13 @@ class NtfyLinkJvmTest {
 
     @Test
     fun totpAndImportAreRefusedOverNtfy() {
-        link.onPush(laptop.idHex, request(Message.TotpRequest(TotpRequest(ByteArray(16), "https://example.org")), id = 3))
+        link.onFrame(laptop.idHex, request(Message.TotpRequest(TotpRequest(ByteArray(16), "https://example.org")), id = 3))
         val totp = answer().msg as Message.TotpResponse
         assertEquals("not over ntfy", (totp.v1 as TotpResponse.Failure).v1.reason)
-        link.onPush(laptop.idHex, request(Message.ImportKey(ImportKey(Purpose.SshAuth, Protection.PerUse, "k", ByteArray(0), null)), id = 4))
+        link.onFrame(laptop.idHex, request(Message.ImportKey(ImportKey(Purpose.SshAuth, Protection.PerUse, "k", ByteArray(0), null)), id = 4))
         val import = answer().msg as Message.ImportResult
         assertEquals("not over ntfy", (import.v1 as ImportResult.Failure).v1.reason)
-        link.onPush(laptop.idHex, request(Message.RotateKey(RotateKey(ByteArray(16), null, null)), id = 10))
+        link.onFrame(laptop.idHex, request(Message.RotateKey(RotateKey(ByteArray(16), null, null)), id = 10))
         val rotate = answer().msg as Message.RotateResult
         assertEquals("not over ntfy", (rotate.v1 as RotateResult.Failure).v1.reason)
         assertTrue(handled.isEmpty())
@@ -93,7 +100,7 @@ class NtfyLinkJvmTest {
 
     @Test
     fun totpAccountsAreNotListedOverNtfy() {
-        link.onPush(laptop.idHex, request(Message.ListKeys(ListKeys(null)), id = 9))
+        link.onFrame(laptop.idHex, request(Message.ListKeys(ListKeys(null)), id = 9))
         val keys = (answer().msg as Message.Keys).v1.keys
         assertEquals(listOf(Purpose.SshAuth, Purpose.GitSsh), keys.map { it.purpose })
     }
@@ -101,12 +108,42 @@ class NtfyLinkJvmTest {
     @Test
     fun staleReplayedForgedAndMisdirectedAreDropped() {
         val f = request(Message.Ping, id = 5)
-        assertEquals(NtfyOutcome.ANSWERED, link.onPush(laptop.idHex, f))
-        assertEquals(NtfyOutcome.STALE_OR_REPLAYED, link.onPush(laptop.idHex, f))
-        assertEquals(NtfyOutcome.STALE_OR_REPLAYED, link.onPush(laptop.idHex, request(Message.Ping, id = 6, ts = clock - 121)))
-        assertEquals(NtfyOutcome.UNREADABLE, link.onPush(laptop.idHex, request(Message.Ping, id = 7, from = Identity.generate())))
-        assertEquals(NtfyOutcome.UNREADABLE, link.onPush(laptop.idHex, byteArrayOf(6, 1, 2, 3)))
-        assertEquals(NtfyOutcome.UNKNOWN_LAPTOP, link.onPush("00", request(Message.Ping, id = 8)))
+        assertEquals(NtfyOutcome.ANSWERED, link.onFrame(laptop.idHex, f))
+        assertEquals(NtfyOutcome.STALE_OR_REPLAYED, link.onFrame(laptop.idHex, f))
+        assertEquals(NtfyOutcome.STALE_OR_REPLAYED, link.onFrame(laptop.idHex, request(Message.Ping, id = 6, ts = clock - 121)))
+        assertEquals(NtfyOutcome.UNREADABLE, link.onFrame(laptop.idHex, request(Message.Ping, id = 7, from = Identity.generate())))
+        assertEquals(NtfyOutcome.UNREADABLE, link.onFrame(laptop.idHex, byteArrayOf(6, 1, 2, 3)))
+        assertEquals(NtfyOutcome.UNKNOWN_LAPTOP, link.onFrame("00", request(Message.Ping, id = 8)))
         assertEquals(1, posted.size)
+    }
+
+    @Test
+    fun aWakeReadsTheReqTopicAndAnswersEachRequestOnce() {
+        reqTopic += request(Message.Ping, id = 20)
+        reqTopic += byteArrayOf(1, 2, 3)
+        assertEquals(listOf(NtfyOutcome.ANSWERED, NtfyOutcome.UNREADABLE), link.onWake(laptop.idHex))
+        assertEquals(Triple("https://ntfy.example", ntfyReqTopic(laptop.pairingKey), clock - 130), fetched.single())
+        assertEquals(listOf(0L), slept)
+        assertEquals(1, posted.size)
+        // A second wake (another request, or a repeated push) re-reads the topic.
+        reqTopic += request(Message.Ping, id = 21)
+        assertEquals(
+            listOf(NtfyOutcome.STALE_OR_REPLAYED, NtfyOutcome.UNREADABLE, NtfyOutcome.ANSWERED),
+            link.onWake(laptop.idHex),
+        )
+        assertEquals(2, posted.size)
+        assertEquals(listOf(NtfyOutcome.UNKNOWN_LAPTOP), link.onWake("00"))
+    }
+
+    @Test
+    fun aWakeBeforeTheRequestIsReadableReadsAgain() {
+        reqTopic += request(Message.Ping, id = 30)
+        link.onWake(laptop.idHex)
+        slept.clear()
+        fetched.clear()
+        // Only the old request is readable for now: read again, at most four times.
+        assertEquals(List(4) { NtfyOutcome.STALE_OR_REPLAYED }, link.onWake(laptop.idHex))
+        assertEquals(listOf(0L, 1000L, 2000L, 3000L), slept)
+        assertEquals(4, fetched.size)
     }
 }

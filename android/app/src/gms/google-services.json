@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "405083791937",
+    "project_id": "nutus-app",
+    "storage_bucket": "nutus-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:405083791937:android:6e21db073cae5f2f7b5cc0",
+        "android_client_info": {
+          "package_name": "dev.nutus.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB7vsi5xViLr_JdWhVv-rKSrpCYjzEzunU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

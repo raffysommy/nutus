@@ -7,12 +7,12 @@ phone exchange. Code follows it, not the other way round.
 |---|---|
 | `nutus.cddl` | CBOR schema: envelope, every message body, pairing QR code, handshake payloads |
 | `noise.md` | Noise patterns, prologues, PSK derivation, frame layout |
-| `ntfy.md` | ntfy transport: endpoint and topic, encoding, freshness and replay checks |
+| `ntfy.md` | ntfy transport: `req` and `resp` topics, wake, encoding, freshness and replay checks |
 | `vectors/cbor.json` | Encodings of every message type, plus decode-only and error cases |
 | `vectors/handshake-pair.json` | Pairing: `Noise_IKpsk2` + ML-KEM-768 |
 | `vectors/handshake-session.json` | BLE session: `Noise_KKpsk2` + ML-KEM-768 |
 | `vectors/handshake-oneway.json` | ntfy request and response: `Noise_Kpsk0` + ML-KEM-768 |
-| `vectors/ntfy.json` | ntfy: `resp` topic names, freshness and replay decisions |
+| `vectors/ntfy.json` | ntfy: `req` and `resp` topic names, freshness and replay decisions, endpoint and attachment URL checks |
 | `vectors/import.json` | Imported keys: PKCS#8 → algorithm and public key, refused keys, wrapped Ed25519 signatures |
 | `vectors/openpgp.json` | OpenPGP: v4 keys from phone keys, detached signatures and self-certifications (digest, phone input, raw signature, armour), GnuPG secret key exports → PKCS#8; checked against GnuPG |
 | `vectors/ble.json` | BLE link layer: fragmentation, reassembly errors, advertising tags (`ble.md`) |

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use nutus_core::hybrid::StaticIdentity;
+use nutus_core::msg::PushAddress;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
@@ -29,8 +30,9 @@ pub trait Fallback: Send + Sync {
     /// Takes over `cmd`; must not block (it spawns). `status` tells it when
     /// a session comes up meanwhile.
     fn serve(&self, targets: &[Target], cmd: Command, status: watch::Receiver<LinkStatus>);
-    /// The phone of `pairing` reported its push endpoint in a session.
-    fn endpoint(&self, pairing: &Pairing, url: &str);
+    /// The phone of `pairing` reported how to wake it in a session: its
+    /// UnifiedPush endpoint, another push address, or both (`ntfy.md`).
+    fn push(&self, pairing: &Pairing, endpoint: Option<&str>, address: Option<&PushAddress>);
 }
 
 impl std::fmt::Debug for Target {
@@ -144,9 +146,15 @@ pub async fn run<F>(
                     tokio::select! {
                         r = &mut session => break r,
                         Ok(()) = watch.changed() => {
-                            let url = watch.borrow_and_update().push_endpoint.clone();
-                            if let (Some(f), Some(url)) = (fallback, url) {
-                                f.endpoint(&t.pairing, &url);
+                            let (url, addr) = {
+                                let s = watch.borrow_and_update();
+                                (s.push_endpoint.clone(), s.push_address.clone())
+                            };
+                            // Neither: the phone has no address yet; keep what we have.
+                            if let Some(f) = fallback
+                                && (url.is_some() || addr.is_some())
+                            {
+                                f.push(&t.pairing, url.as_deref(), addr.as_ref());
                             }
                         }
                     }

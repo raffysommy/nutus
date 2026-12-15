@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# nutus wake relay (docs/DESIGN.md, Phase 14). Secret: FCM_SERVICE_ACCOUNT
+# (the Firebase service-account JSON), set with `wrangler secret put`.
+name = "nutus-relay"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[observability]
+enabled = false
+
+# Per FCM token: a few wakes a minute is plenty for one person.
+[[ratelimits]]
+name = "PER_TOKEN"
+namespace_id = "14001"
+simple = { limit = 20, period = 60 }
+
+# Per client IP.
+[[ratelimits]]
+name = "PER_IP"
+namespace_id = "14002"
+simple = { limit = 60, period = 60 }

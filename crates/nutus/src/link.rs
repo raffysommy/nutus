@@ -10,7 +10,7 @@ use bytes::Bytes;
 use nutus_core::hybrid::frame::{FrameType, frame_type};
 use nutus_core::hybrid::session::SessionInitiator;
 use nutus_core::hybrid::{PeerKeys, StaticIdentity, TransportSession};
-use nutus_core::msg::{Envelope, Hello, Message, PROTOCOL_VERSION};
+use nutus_core::msg::{Envelope, Hello, Message, PROTOCOL_VERSION, PushAddress};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, timeout};
 
@@ -89,6 +89,8 @@ pub struct LinkStatus {
     pub last_rtt_ms: Option<u64>,
     /// The phone's UnifiedPush endpoint from HelloAck (`ntfy.md`).
     pub push_endpoint: Option<String>,
+    /// The phone's other push address from HelloAck, such as Firebase.
+    pub push_address: Option<PushAddress>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -178,12 +180,12 @@ pub async fn run(
     let ack = timeout(timing.step_timeout, channel::recv(link, &mut session))
         .await
         .map_err(|_| ChannelError::Timeout("HelloAck"))??;
-    let (reported, push_endpoint) = match ack.msg {
+    let (reported, push_endpoint, push_address) = match ack.msg {
         Message::HelloAck(a) if ack.id == hello.id => {
             if a.version != PROTOCOL_VERSION {
                 return Err(LinkError::Version(a.version));
             }
-            (a.name, a.push_endpoint)
+            (a.name, a.push_endpoint, a.push_address)
         }
         other => {
             return Err(
@@ -201,6 +203,7 @@ pub async fn run(
             rekeys: 0,
             last_rtt_ms: None,
             push_endpoint,
+            push_address,
         };
     });
     tracing::info!(phone = phone_name, "session established");

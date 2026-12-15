@@ -47,14 +47,14 @@ object Nutus {
 
     fun update(f: (UiState) -> UiState) = _state.update(f)
 
-    private val pendingPushes = mutableListOf<Pair<String, ByteArray>>()
+    private val pendingWakes = linkedSetOf<String>()
 
-    /** Keeps a push that arrived before the service ran (it checks freshness). */
+    /** Keeps a wake (the pairing id) that arrived before the service ran. */
     @Synchronized
-    fun queuePush(instance: String, frame: ByteArray) {
-        if (pendingPushes.size < 16) pendingPushes += instance to frame
+    fun queueWake(instance: String) {
+        if (pendingWakes.size < 16) pendingWakes += instance
     }
 
     @Synchronized
-    fun takePendingPushes(): List<Pair<String, ByteArray>> = pendingPushes.toList().also { pendingPushes.clear() }
+    fun takePendingWakes(): List<String> = pendingWakes.toList().also { pendingWakes.clear() }
 }

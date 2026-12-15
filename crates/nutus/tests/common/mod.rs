@@ -32,6 +32,8 @@ pub struct FakePhone {
     pub sshsig_seen: std::sync::Mutex<Vec<nutus_core::ssh::SshsigCheck>>,
     /// The UnifiedPush endpoint reported in HelloAck.
     pub push_endpoint: std::sync::Mutex<Option<String>>,
+    /// The other push address reported in HelloAck (Firebase).
+    pub push_address: std::sync::Mutex<Option<nutus_core::msg::PushAddress>>,
     /// Keys imported so far: label and what the PKCS#8 turned out to be.
     pub imported: std::sync::Mutex<Vec<(String, nutus_core::keyimport::ImportedKey)>>,
     /// Keys rotated so far (old key ids).
@@ -245,6 +247,7 @@ impl FakePhone {
             ssh_seen: std::sync::Mutex::new(Vec::new()),
             sshsig_seen: std::sync::Mutex::new(Vec::new()),
             push_endpoint: std::sync::Mutex::new(None),
+            push_address: std::sync::Mutex::new(None),
             imported: std::sync::Mutex::new(Vec::new()),
             rotated: std::sync::Mutex::new(Vec::new()),
         }
@@ -307,6 +310,7 @@ impl FakePhone {
                     let reply = match &env.msg {
                         Message::Hello(_) => Message::HelloAck(HelloAck {
                             push_endpoint: self.push_endpoint.lock().unwrap().clone(),
+                            push_address: self.push_address.lock().unwrap().clone(),
                             version: PROTOCOL_VERSION,
                             name: self.name.clone(),
                             capabilities: Vec::new(),

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="away_explain">By default the laptop reaches the phone over Bluetooth. When the phone is out of range, the laptop leaves SSH and Git requests on an ntfy push server and wakes the phone through Firebase; the wake carries nothing but “wake”. Sign-in codes and key imports stay Bluetooth-only.</string>
+</resources>

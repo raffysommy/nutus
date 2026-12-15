@@ -363,9 +363,10 @@ def endpoint_ok(url):
 def verify_ntfy(protocol):
     data = json.loads((protocol / "vectors" / "ntfy.json").read_text())
     for v in data["topics"]:
-        mac = hmac.new(h(v["pairing_key"]), b"nutus/1/ntfy-resp", hashlib.sha256).digest()
-        topic = base64.b32encode(mac).decode().lower().rstrip("=")[:32]
-        check(topic == v["resp_topic"], f"ntfy: topic {v['resp_topic']}")
+        for label, field in ((b"nutus/1/ntfy-req", "req_topic"), (b"nutus/1/ntfy-resp", "resp_topic")):
+            mac = hmac.new(h(v["pairing_key"]), label, hashlib.sha256).digest()
+            topic = base64.b32encode(mac).decode().lower().rstrip("=")[:32]
+            check(topic == v[field], f"ntfy: {field} {v[field]}")
     seen = {}
     for i, v in enumerate(data["replay"]):
         if abs(v["ts"] - v["now"]) > 120:
@@ -380,6 +381,17 @@ def verify_ntfy(protocol):
         check(got == v.get("error"), f"ntfy: replay step {i}: got {got}")
     for v in data["endpoints"]:
         check(endpoint_ok(v["url"]) == v["ok"], f"ntfy: endpoint {v['url']}")
+    for v in data["attachments"]:
+        check(attachment_ok(v["url"], v["server"]) == v["ok"], f"ntfy: attachment {v['url']}")
+
+
+def attachment_ok(url, server):
+    """An attachment must be on the server itself: same scheme, host and port, a real path."""
+    from urllib.parse import urlsplit
+    if any(c.isspace() or ord(c) < 32 for c in url):
+        return False
+    u, s = urlsplit(url), urlsplit(server)
+    return u.scheme == s.scheme and u.netloc == s.netloc and len(u.path) > 1
 
 
 

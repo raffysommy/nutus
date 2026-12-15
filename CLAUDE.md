@@ -74,7 +74,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo run -p nutus-core --features test-vectors --example gen_vectors [-- --check]
 python3 scripts/verify-vectors.py      # needs scripts/requirements-vectors.txt and the cddl CLI
-cd android && ./gradlew :core:testDebugUnitTest :app:assembleDebug :app:lintDebug
+cd android && ./gradlew :core:testDebugUnitTest :app:assembleDebug :app:lintFossDebug :app:lintGmsDebug
 cd android && ./gradlew :core:connectedDebugAndroidTest   # on a device
 cd extension && npm ci && npm run typecheck && npm run build
 ```

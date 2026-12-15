@@ -38,8 +38,10 @@ cargo build --release --locked -p nutus
 cp target/release/nutus "$out/nutus-$target"
 
 if [[ $apk == 1 ]]; then
-    (cd android && ./gradlew --no-daemon --quiet :app:assembleRelease)
-    cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$out/nutus-unsigned.apk"
+    # foss: the F-Droid build (nutus.apk); gms: with Firebase (nutus-gms.apk).
+    (cd android && ./gradlew --no-daemon --quiet :app:assembleFossRelease :app:assembleGmsRelease)
+    cp android/app/build/outputs/apk/foss/release/app-foss-release-unsigned.apk "$out/nutus-unsigned.apk"
+    cp android/app/build/outputs/apk/gms/release/app-gms-release-unsigned.apk "$out/nutus-gms-unsigned.apk"
 fi
 
 (cd "$out" && sha256sum -- nutus-* > SHA256SUMS && cat SHA256SUMS)

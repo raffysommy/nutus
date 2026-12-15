@@ -412,6 +412,14 @@ fn encode_body(msg: &Message) -> Result<Value> {
             if let Some(e) = &h.push_endpoint {
                 m.text(3, e);
             }
+            if let Some(a) = &h.push_address {
+                let mut p = MapWriter::new();
+                p.text(0, &a.kind).text(1, &a.address);
+                if let Some(r) = &a.relay {
+                    p.text(2, r);
+                }
+                m.put(4, p.finish());
+            }
             m.finish()
         }
         Message::Ping | Message::Pong => empty_map(),
@@ -521,6 +529,17 @@ fn decode_body(type_id: u64, id: &[u8], body: &Value) -> Result<Message> {
                 name: r.text(1)?,
                 capabilities: r.texts(2, r.array(2)?)?,
                 push_endpoint: r.opt_text(3)?,
+                push_address: match r.get(4) {
+                    None => None,
+                    Some(v) => {
+                        let p = MapReader::new("push-address", v)?;
+                        Some(super::types::PushAddress {
+                            kind: p.text(0)?,
+                            address: p.text(1)?,
+                            relay: p.opt_text(2)?,
+                        })
+                    }
+                },
             })
         }
         3 | 4 => {

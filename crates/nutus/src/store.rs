@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use nutus_core::hybrid::kem::SEED_LEN;
 use nutus_core::hybrid::{PeerKeys, StaticIdentity, X25519_LEN};
-use nutus_core::msg::LINK_KEY_LEN;
+use nutus_core::msg::{LINK_KEY_LEN, PushAddress};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -244,6 +244,9 @@ pub struct Pairing {
     /// The phone's UnifiedPush endpoint, as it last reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_endpoint: Option<String>,
+    /// The phone's other push address (Firebase), as it last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_address: Option<PushAddress>,
 }
 
 /// The ntfy server of pairings made before it was stored.
@@ -480,17 +483,24 @@ impl Store {
         Ok(())
     }
 
-    /// Records the push endpoint the phone of pairing `id` reported; false
-    /// if it was already known or the pairing is gone.
-    pub fn set_push_endpoint(&mut self, id: &[u8], endpoint: &str) -> Result<bool> {
+    /// Records how the phone of pairing `id` said to wake it, replacing
+    /// both the endpoint and the address (`ntfy.md`); false if nothing
+    /// changed or the pairing is gone.
+    pub fn set_push(
+        &mut self,
+        id: &[u8],
+        endpoint: Option<&str>,
+        address: Option<&PushAddress>,
+    ) -> Result<bool> {
         self.reload()?;
         let Some(p) = self.state.pairings.iter_mut().find(|p| p.id == id) else {
             return Ok(false);
         };
-        if p.push_endpoint.as_deref() == Some(endpoint) {
+        if p.push_endpoint.as_deref() == endpoint && p.push_address.as_ref() == address {
             return Ok(false);
         }
-        p.push_endpoint = Some(endpoint.to_owned());
+        p.push_endpoint = endpoint.map(str::to_owned);
+        p.push_address = address.cloned();
         self.save()?;
         Ok(true)
     }
@@ -552,6 +562,7 @@ mod tests {
             created: 1,
             ntfy: DEFAULT_NTFY.into(),
             push_endpoint: None,
+            push_address: None,
         }
     }
 

@@ -10,8 +10,8 @@ use std::time::Duration;
 use base64ct::{Base64, Encoding};
 use futures::StreamExt;
 use nutus_core::hybrid::{StaticIdentity, oneway};
-use nutus_core::msg::{Message, decode_envelope, encode_envelope};
-use nutus_core::ntfy::{self as rules, MAX_REQUEST_LEN};
+use nutus_core::msg::{Message, PUSH_KIND_FCM, PushAddress, decode_envelope, encode_envelope};
+use nutus_core::ntfy::{self as rules, MAX_BODY_LEN, MAX_FRAME_LEN, NtfyItem};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -33,6 +33,11 @@ pub enum NtfyError {
     RateLimited,
     #[error("request too large for ntfy: {0} bytes")]
     TooLarge(usize),
+    #[error(
+        "Firebase no longer knows the phone's address; open nutus on the phone and \
+         connect once over Bluetooth"
+    )]
+    Unregistered,
     #[error("the phone did not answer over ntfy in time")]
     Timeout,
     #[error("ntfy subscription ended")]
@@ -77,17 +82,15 @@ impl Client {
         Ok(Self { http })
     }
 
-    /// Posts a request frame to the phone's UnifiedPush endpoint.
-    pub async fn post_request(&self, endpoint: &str, frame: Vec<u8>) -> Result<(), NtfyError> {
-        if frame.len() > MAX_REQUEST_LEN {
-            return Err(NtfyError::TooLarge(frame.len()));
-        }
+    /// Wakes the phone: posts [`rules::WAKE`] to its push address. The
+    /// request itself waits on the `req` topic.
+    pub async fn wake(&self, endpoint: &str) -> Result<(), NtfyError> {
         rules::check_endpoint(endpoint).map_err(|e| NtfyError::Http(e.to_string()))?;
         let r = self
             .http
             .post(endpoint)
             .header("Content-Type", "application/octet-stream")
-            .body(frame)
+            .body(rules::WAKE)
             .timeout(Duration::from_secs(15))
             .send()
             .await
@@ -95,14 +98,31 @@ impl Client {
         status(r).map(drop)
     }
 
-    /// Posts a response frame to `topic` on `server`, base64-encoded (what
-    /// the phone does; used by tests).
-    pub async fn post_response(
-        &self,
-        server: &str,
-        topic: &str,
-        frame: &[u8],
-    ) -> Result<(), NtfyError> {
+    /// Wakes a phone through Firebase: `POST <relay>/wake` with its FCM
+    /// token (`ntfy.md`).
+    pub async fn wake_fcm(&self, relay: &str, token: &str) -> Result<(), NtfyError> {
+        rules::check_endpoint(relay).map_err(|e| NtfyError::Http(e.to_string()))?;
+        let r = self
+            .http
+            .post(format!("{}/wake", relay.trim_end_matches('/')))
+            .header("Content-Type", "application/json")
+            .body(serde_json::json!({ "token": token }).to_string())
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(http)?;
+        if r.status().as_u16() == 410 {
+            return Err(NtfyError::Unregistered);
+        }
+        status(r).map(drop)
+    }
+
+    /// Publishes a frame to `topic` on `server`, base64-encoded (requests
+    /// to `req`; the phone does the same with responses to `resp`).
+    pub async fn publish(&self, server: &str, topic: &str, frame: &[u8]) -> Result<(), NtfyError> {
+        if frame.len() > MAX_FRAME_LEN {
+            return Err(NtfyError::TooLarge(frame.len()));
+        }
         let r = self
             .http
             .post(format!("{}/{topic}", server.trim_end_matches('/')))
@@ -115,7 +135,8 @@ impl Client {
     }
 
     /// Frames published to `topic` on `server` since `since` (unix time),
-    /// as a stream; attachments (bodies over the message limit) are fetched.
+    /// as a stream; attachments (bodies over the message limit) are fetched
+    /// from the same server only.
     pub async fn subscribe(
         &self,
         server: &str,
@@ -129,6 +150,7 @@ impl Client {
         let r = status(self.http.get(url).send().await.map_err(http)?)?;
         let (tx, rx) = mpsc::channel(8);
         let this = self.clone();
+        let server = server.to_owned();
         tokio::spawn(async move {
             let mut body = r.bytes_stream();
             let mut buf = Vec::new();
@@ -137,13 +159,13 @@ impl Client {
                 buf.extend_from_slice(&chunk);
                 while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
                     let line: Vec<u8> = buf.drain(..=nl).collect();
-                    if let Some(frame) = this.frame_of(&line).await
+                    if let Some(frame) = this.frame_of(&line, &server).await
                         && tx.send(frame).await.is_err()
                     {
                         return;
                     }
                 }
-                if buf.len() > 64 * 1024 {
+                if buf.len() > MAX_BODY_LEN {
                     return;
                 }
             }
@@ -152,32 +174,21 @@ impl Client {
     }
 
     /// The frame in one line of ntfy's JSON stream, if it holds one.
-    async fn frame_of(&self, line: &[u8]) -> Option<Vec<u8>> {
-        let v: serde_json::Value = serde_json::from_slice(line).ok()?;
-        if v.get("event")?.as_str()? != "message" {
-            return None;
-        }
-        let text = if let Some(url) = v
-            .get("attachment")
-            .and_then(|a| a.get("url"))
-            .and_then(|u| u.as_str())
-        {
-            let r = self
-                .http
-                .get(url)
-                .timeout(Duration::from_secs(15))
-                .send()
-                .await
-                .ok()?;
-            let body = status(r).ok()?.bytes().await.ok()?;
-            if body.len() > 64 * 1024 {
-                return None;
+    async fn frame_of(&self, line: &[u8], server: &str) -> Option<Vec<u8>> {
+        match rules::parse_line(std::str::from_utf8(line).ok()?, server)? {
+            NtfyItem::Frame { frame } => Some(frame),
+            NtfyItem::Attachment { url } => {
+                let r = self
+                    .http
+                    .get(url)
+                    .timeout(Duration::from_secs(15))
+                    .send()
+                    .await
+                    .ok()?;
+                let body = status(r).ok()?.bytes().await.ok()?;
+                rules::decode_body(&body)
             }
-            String::from_utf8(body.to_vec()).ok()?
-        } else {
-            v.get("message")?.as_str()?.to_owned()
-        };
-        Base64::decode_vec(text.trim()).ok()
+        }
     }
 }
 
@@ -189,15 +200,16 @@ pub async fn request(
     msg: Message,
     limit: Duration,
 ) -> Result<Message, String> {
-    let endpoint = target.pairing.push_endpoint.as_deref().ok_or_else(|| {
+    let wake = Wake::of(&target.pairing).ok_or_else(|| {
         format!(
-            "phone {} not connected, and it has not reported a push endpoint: \
-             install a UnifiedPush distributor (the ntfy app) on the phone and \
-             connect once over Bluetooth",
+            "phone {} not connected, and it has not said how to wake it: install a \
+             UnifiedPush distributor (the ntfy app) on the phone, or the nutus build \
+             with Firebase, and connect once over Bluetooth",
             target.pairing.phone_name
         )
     })?;
     let phone = target.pairing.peer().map_err(|e| e.to_string())?;
+    let req_topic = rules::req_topic(&target.pairing_key).map_err(|e| e.to_string())?;
     let topic = rules::resp_topic(&target.pairing_key).map_err(|e| e.to_string())?;
     let env = channel::request(msg).map_err(|e| e.to_string())?;
     let frame = oneway::seal(
@@ -211,10 +223,16 @@ pub async fn request(
         .subscribe(&target.pairing.ntfy, &topic, env.ts.saturating_sub(5))
         .await
         .map_err(|e| e.to_string())?;
+    // The request waits on `req`; the wake only tells the phone to look.
     client
-        .post_request(endpoint, frame)
+        .publish(&target.pairing.ntfy, &req_topic, &frame)
         .await
         .map_err(|e| e.to_string())?;
+    match wake {
+        Wake::Fcm { relay, token } => client.wake_fcm(relay, token).await,
+        Wake::UnifiedPush(endpoint) => client.wake(endpoint).await,
+    }
+    .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + limit.min(Duration::from_secs(rules::REQUEST_LIMIT_SECS));
     loop {
         let frame = match tokio::time::timeout_at(deadline, frames.recv()).await {
@@ -242,8 +260,31 @@ pub async fn request(
     }
 }
 
-/// Persists a push endpoint the phone reported for a pairing.
-pub type OnEndpoint = Arc<dyn Fn(&Pairing, &str) + Send + Sync>;
+/// The wake relay used for a Firebase address that names none.
+pub const DEFAULT_WAKE_RELAY: &str = "https://nutus-relay.raffysommy.workers.dev";
+
+/// How to wake the phone of a pairing (`ntfy.md`): a known push address
+/// first, the UnifiedPush endpoint otherwise.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wake<'a> {
+    Fcm { relay: &'a str, token: &'a str },
+    UnifiedPush(&'a str),
+}
+
+impl<'a> Wake<'a> {
+    pub fn of(p: &'a Pairing) -> Option<Self> {
+        match &p.push_address {
+            Some(a) if a.kind == PUSH_KIND_FCM => Some(Wake::Fcm {
+                relay: a.relay.as_deref().unwrap_or(DEFAULT_WAKE_RELAY),
+                token: &a.address,
+            }),
+            _ => p.push_endpoint.as_deref().map(Wake::UnifiedPush),
+        }
+    }
+}
+
+/// Persists how the phone of a pairing said to wake it.
+pub type OnEndpoint = Arc<dyn Fn(&Pairing, Option<&str>, Option<&PushAddress>) + Send + Sync>;
 
 /// The daemon's [`Fallback`]: ntfy, after a 2 s grace for BLE.
 pub struct NtfyFallback {
@@ -281,10 +322,10 @@ impl Fallback for NtfyFallback {
         let client = self.client.clone();
         let identity = self.identity.clone();
         let requeue = self.requeue.clone();
-        // The phone most likely to answer: one with an endpoint.
+        // The phone most likely to answer: one that can be woken.
         let target = targets
             .iter()
-            .find(|t| t.pairing.push_endpoint.is_some())
+            .find(|t| Wake::of(&t.pairing).is_some())
             .or(targets.first())
             .cloned();
         tokio::spawn(async move {
@@ -333,14 +374,32 @@ impl Fallback for NtfyFallback {
         });
     }
 
-    fn endpoint(&self, pairing: &Pairing, url: &str) {
-        if rules::check_endpoint(url).is_ok() {
-            (self.on_endpoint)(pairing, url);
-        } else {
-            tracing::warn!(
-                phone = pairing.phone_name,
-                "ignoring a push endpoint that is not https"
-            );
+    fn push(&self, pairing: &Pairing, endpoint: Option<&str>, address: Option<&PushAddress>) {
+        let endpoint = endpoint.filter(|url| {
+            let ok = rules::check_endpoint(url).is_ok();
+            if !ok {
+                tracing::warn!(
+                    phone = pairing.phone_name,
+                    "ignoring a push endpoint that is not https"
+                );
+            }
+            ok
+        });
+        let address = address.filter(|a| {
+            let ok = a.address.len() <= 1024
+                && a.relay
+                    .as_deref()
+                    .is_none_or(|r| rules::check_endpoint(r).is_ok());
+            if !ok {
+                tracing::warn!(
+                    phone = pairing.phone_name,
+                    "ignoring a malformed push address"
+                );
+            }
+            ok
+        });
+        if endpoint.is_some() || address.is_some() {
+            (self.on_endpoint)(pairing, endpoint, address);
         }
     }
 }
