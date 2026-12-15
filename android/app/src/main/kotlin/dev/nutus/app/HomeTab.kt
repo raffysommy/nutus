@@ -210,6 +210,11 @@ private fun ActivityRow(e: JSONObject) {
         "totp" -> stringResource(R.string.activity_totp, e.optString("account"))
         "import" -> stringResource(R.string.activity_import, e.optString("key"))
         "rotate" -> stringResource(R.string.activity_rotate, e.optString("key"))
+        "fido" -> when (e.optString("kind")) {
+            "register" -> stringResource(R.string.activity_fido_register, e.optString("site"))
+            "select" -> stringResource(R.string.activity_fido_select)
+            else -> stringResource(R.string.activity_fido_sign_in, e.optString("site"))
+        }
         else -> op
     }
     val outcome = e.optString("outcome")

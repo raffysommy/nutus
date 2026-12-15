@@ -81,6 +81,12 @@ enum Cmd {
         #[arg(long, default_value_t = 30)]
         after: u64,
     },
+    /// Use the phone as a FIDO2 security key and passkey store (Linux; off
+    /// by default). Without arguments, shows the setting.
+    Fido {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
     /// Forget a paired phone (by name or id prefix).
     Unpair { phone: String },
     /// Keys on the phone, with origin and protection level.
@@ -349,6 +355,7 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
             Ok(())
         }
         Cmd::WalkAway { state, after } => walk_away(&paths, state.as_deref(), after),
+        Cmd::Fido { state } => fido(&paths, state.as_deref()),
         Cmd::List => {
             let store = blocking(move || Store::open(paths)).await??;
             if store.pairings().is_empty() {
@@ -962,6 +969,30 @@ fn walk_away(paths: &Paths, state: Option<&str>, after: u64) -> Result<(), Error
     Ok(())
 }
 
+fn fido(paths: &Paths, state: Option<&str>) -> Result<(), Error> {
+    use nutus::fido;
+    match state {
+        Some("on") => fido::save(&paths.config, true)?,
+        Some(_) => fido::save(&paths.config, false)?,
+        None => {}
+    }
+    if !fido::enabled(&paths.config) {
+        println!("FIDO security key: off (turn it on with `nutus fido on`)");
+        return Ok(());
+    }
+    println!(
+        "FIDO security key: on; while the phone is connected, browsers and OpenSSH see \
+         \"{}\"",
+        fido::DEVICE_NAME
+    );
+    if !cfg!(target_os = "linux") {
+        println!("warning: the virtual security key needs Linux (/dev/uhid)");
+    } else if let Err(e) = fido::uhid_access() {
+        println!("warning: {e}; the daemon cannot create the key (see docs/fido.md)");
+    }
+    Ok(())
+}
+
 async fn run_daemon(paths: Paths) -> Result<(), Error> {
     let (store, identity) = blocking(move || -> Result<_, Error> {
         let mut s = Store::open(paths)?;
@@ -988,6 +1019,7 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
         st_rx.clone(),
         cache,
     ));
+    let (cmd_tx_fido, st_rx_fido) = (cmd_tx.clone(), st_rx.clone());
     tokio::spawn(api::serve(listener, cmd_tx, st_rx.clone()));
     let config = store.paths().config.clone();
     tokio::spawn(nutus::walkaway::watch(
@@ -998,6 +1030,10 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
         },
     ));
 
+    let fido_config = store.paths().config.clone();
+    tokio::spawn(nutus::fido::watch(cmd_tx_fido, st_rx_fido, move || {
+        nutus::fido::enabled(&fido_config)
+    }));
     let store = std::sync::Arc::new(std::sync::Mutex::new(store));
     let s2 = store.clone();
     let on_endpoint = move |p: &nutus::store::Pairing,

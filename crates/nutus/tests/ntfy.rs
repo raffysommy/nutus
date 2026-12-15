@@ -19,7 +19,7 @@ use nutus::pairing::{self, Offer};
 use nutus::store::Pairing;
 use nutus::transport::{Transport, TransportError, loopback};
 use nutus_core::hybrid::{PeerKeys, StaticIdentity};
-use nutus_core::msg::{Message, TotpRequest, TotpResponse};
+use nutus_core::msg::{CtapRequest, Message, TotpRequest, TotpResponse};
 use nutus_core::ntfy::NtfyItem;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -451,6 +451,7 @@ async fn import_rotate_and_totp_are_never_sent_over_ntfy() {
             account_id: vec![1; 16],
             origin: "https://example.com".into(),
         }),
+        Message::CtapRequest(CtapRequest { ctap: vec![0x04] }),
     ];
     for msg in msgs {
         let (tx, rx) = oneshot::channel();

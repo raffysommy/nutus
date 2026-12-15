@@ -86,6 +86,22 @@ class AuditLog(private val context: Context) {
         }
     }
 
+    /** Passkey registrations, sign-ins and refusals; silent probes are not logged. */
+    @Synchronized
+    fun fido(e: dev.nutus.core.fido.FidoEvent) {
+        if (e.kind == "probe") return
+        append(
+            JSONObject()
+                .put("time", e.time)
+                .put("op", "fido")
+                .put("kind", e.kind)
+                .put("laptop", e.laptop)
+                .put("site", e.rpId)
+                .put("outcome", e.outcome)
+                .apply { e.reason?.let { put("reason", it) } },
+        )
+    }
+
     /** Key import and rotation (`op`: import, rotate). */
     @Synchronized
     fun key(op: String, laptop: String, key: String, outcome: String, reason: String?) {

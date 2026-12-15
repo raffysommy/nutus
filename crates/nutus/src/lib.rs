@@ -5,6 +5,7 @@ pub mod api;
 pub mod browser;
 pub mod channel;
 pub mod daemon;
+pub mod fido;
 pub mod git;
 pub mod gpg;
 pub mod keyfile;

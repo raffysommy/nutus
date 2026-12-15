@@ -60,7 +60,7 @@ fun KeysTab(s: UiState) {
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    if (s.sshKeys.isEmpty()) {
+    if (s.sshKeys.isEmpty() && s.fidoCredentials.isEmpty()) {
         Tile {
             Text(stringResource(R.string.keys_none), style = MaterialTheme.typography.titleSmall)
             Text(stringResource(R.string.keys_none_text), style = MaterialTheme.typography.bodyMedium)
@@ -78,6 +78,34 @@ fun KeysTab(s: UiState) {
         Section(stringResource(title), stringResource(text)) {
             for (k in keys) KeyCard(k, onHosts = { hosts = k }, onRemove = { removing = k })
         }
+    }
+
+    var removingFido by remember { mutableStateOf<dev.nutus.core.fido.FidoCredential?>(null) }
+    if (s.fidoCredentials.isNotEmpty()) {
+        Section(stringResource(R.string.group_fido), stringResource(R.string.group_fido_text)) {
+            for (c in s.fidoCredentials.sortedBy { it.label }) {
+                Tile {
+                    Text(c.label, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        stringResource(if (c.discoverable) R.string.fido_passkey else R.string.fido_key),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { removingFido = c }) { Text(stringResource(R.string.remove)) }
+                }
+            }
+        }
+    }
+    removingFido?.let { c ->
+        AlertDialog(
+            onDismissRequest = { removingFido = null },
+            title = { Text(stringResource(R.string.ssh_remove_title, c.label)) },
+            text = { Text(stringResource(R.string.fido_remove_text)) },
+            confirmButton = {
+                Button(onClick = { Nutus.service?.removeFido(c.idHex); removingFido = null }) { Text(stringResource(R.string.remove)) }
+            },
+            dismissButton = { TextButton(onClick = { removingFido = null }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 
     removing?.let { k ->
