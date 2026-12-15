@@ -120,7 +120,7 @@ data class FidoEvent(
 )
 
 /**
- * The phone as a CTAP2 authenticator (DESIGN.md, Phase 10). Requests come
+ * The phone as a CTAP2 authenticator (docs/design/features.md, "Passkeys and security key"). Requests come
  * from the laptop's virtual security key over BLE only. Every operation
  * that needs user presence is approved on the phone with a biometric or the
  * screen lock, so approved responses carry both UP and UV. Silent probes

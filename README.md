@@ -132,7 +132,7 @@ More guides: [two-factor codes in the browser](docs/totp-autofill.md) ·
 nutus is a Rust core shared by a laptop daemon and an Android app (Kotlin,
 Jetpack Compose), plus an MV3 browser extension.
 
-- [Design and threat model](docs/DESIGN.md)
+- [Design](docs/DESIGN.md) and [threat model](docs/design/threat-model.md)
 - [Wire protocol and test vectors](protocol/)
 - [Reproducible builds](docs/reproducible-builds.md)
 

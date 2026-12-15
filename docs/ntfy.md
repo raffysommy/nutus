@@ -20,7 +20,7 @@ There are two ways to wake the phone, one per build of the app:
   Google's non-free Firebase library (see `COPYING.gms`).
 
 Over ntfy the phone serves SSH logins and Git signatures, with stricter
-approval rules (`docs/DESIGN.md`, Policy). TOTP codes and key import are
+approval rules ([keys and approvals](design/keys-and-approvals.md)). TOTP codes and key import are
 Bluetooth-only: the phone refuses them over ntfy, and the laptop does not
 send them.
 

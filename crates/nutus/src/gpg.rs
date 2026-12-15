@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! OpenPGP signing for Git through the phone (DESIGN.md, "OpenPGP
-//! signatures"): the `nutus-gpg` argument parser, the status lines Git reads,
+//! OpenPGP signing for Git through the phone (docs/design/features.md,
+//! "OpenPGP signatures"): the `nutus-gpg` argument parser, the status lines Git reads,
 //! and the local store of OpenPGP keys (fingerprint → phone key, and the
 //! armoured certificate to publish).
 

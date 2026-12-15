@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Private key files for `nutus import` (DESIGN.md, "Importing existing SSH
-//! keys"): OpenSSH `openssh-key-v1` (bcrypt-pbkdf passphrase included), and
+//! Private key files for `nutus import` (docs/design/features.md,
+//! "Importing and rotating keys"): OpenSSH `openssh-key-v1` (bcrypt-pbkdf passphrase included), and
 //! PEM PKCS#1, PKCS#8 and SEC1. Everything becomes PKCS#8 DER, which is what
 //! `ImportKey` carries; the shared core then checks it as the phone will.
 

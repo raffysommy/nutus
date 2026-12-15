@@ -43,7 +43,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Signing keys in the Keystore (DESIGN.md, "Keys"): generated, or imported
+ * Signing keys in the Keystore (docs/design/keys-and-approvals.md): generated, or imported
  * from the laptop ("Importing existing SSH keys"). Purpose and protection
  * are fixed at creation; the attestation chain is kept for export. Ed25519
  * keys the Keystore cannot import are wrapped by a Keystore AES key with the

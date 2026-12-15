@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// nutus wake relay (docs/DESIGN.md, Phase 14). `POST /wake` with
+// nutus wake relay (docs/design/secure-channel.md, "ntfy and wake pushes"). `POST /wake` with
 // `{"token": "<FCM registration token>"}` sends that phone an empty,
 // high-priority Firebase message; the phone then reads its requests from
 // ntfy. The relay holds the Firebase key, stores nothing, and never sees a

@@ -1,20 +1,23 @@
 # nutus: working rules
 
 nutus is an Android app plus a laptop daemon that keeps SSH keys, Git
-signing keys and TOTP secrets in the phone's Keystore. The design is
-`docs/DESIGN.md`; read the relevant section before changing anything.
+signing keys, TOTP secrets, passkeys and certificate keys in the phone's
+Keystore. The design is `docs/DESIGN.md` (overview) and `docs/design/`
+(architecture, secure channel, keys and approvals, features, threat model,
+roadmap); read the relevant part before changing anything, and update it
+with the change.
 
 ## Scope
 
-- Release 1 is Phases 0–8 of the design. Phases 9–13 and the "Extensions
-  backlog" are roadmap: do not implement them, but avoid choices that would
-  block them. Keep `Transport` (`TransportKind` is non-exhaustive), key
-  purposes, algorithms, protection labels and message types open: open text
-  enums, message type numbers 64–127 reserved, new frame types for new
-  suites.
-- Implement one phase at a time. Stop when the phase meets its acceptance
-  criteria ("Done when") and report each criterion as met or not met. Do not
-  start the next phase until the previous one is accepted.
+- `docs/design/roadmap.md` lists what is not built. Implement a roadmap
+  item only when asked, but avoid choices that would block any of them.
+  Keep `Transport` (`TransportKind` is non-exhaustive), key purposes,
+  algorithms, protection labels and message types open: open text enums,
+  message type numbers 64–127 reserved for roadmap messages, new frame
+  types for new suites.
+- Implement one item at a time. Stop when it meets its acceptance criteria
+  ("Done when") and report each criterion as met or not met. Do not start
+  the next one until the previous one is accepted.
 
 ## Protocol
 

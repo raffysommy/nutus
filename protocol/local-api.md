@@ -29,7 +29,7 @@ names none fails with `accounts` listing them; the caller repeats it with
 The daemon normalises `origin` (`https`, lower-case host, no default port,
 no path), picks the account whose allow-list contains it, and sends
 `TotpRequest`; the phone checks the allow-list again and applies its policy
-(DESIGN.md, "TOTP autofill"). A TOTP request waits up to 60 s, since the
+(`docs/design/features.md`, "TOTP autofill"). A TOTP request waits up to 60 s, since the
 phone may ask its user.
 
 ## Native messaging host

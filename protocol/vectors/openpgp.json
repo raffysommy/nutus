@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "description": "OpenPGP (DESIGN.md, OpenPGP signatures and certificate): v4 public keys                       made from phone keys, detached binary signatures and self-certifications                       (digest sent to the phone, what the phone signs, its raw signature, the                       armoured result), refused sign inputs, and secret keys exported by GnuPG                       turned into the PKCS#8 that ImportKey carries.",
+  "description": "OpenPGP (docs/design/features.md, OpenPGP signatures): v4 public keys made from phone keys, detached binary signatures and self-certifications (digest sent to the phone, what the phone signs, its raw signature, the armoured result), refused sign inputs, and secret keys exported by GnuPG turned into the PKCS#8 that ImportKey carries.",
   "keys": [
     {
       "name": "ed25519",

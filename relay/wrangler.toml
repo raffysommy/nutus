@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# nutus wake relay (docs/DESIGN.md, Phase 14). Secret: FCM_SERVICE_ACCOUNT
+# nutus wake relay (docs/design/secure-channel.md, "ntfy and wake pushes"). Secret: FCM_SERVICE_ACCOUNT
 # (the Firebase service-account JSON), set with `wrangler secret put`.
 name = "nutus-relay"
 main = "src/index.ts"

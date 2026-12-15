@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Walk-away lock (DESIGN.md, Phase 13): when the Bluetooth session to the
+//! Walk-away lock (docs/design/features.md, "Walk-away lock"): when the Bluetooth session to the
 //! phone has been gone for a set time, lock the screen. Convenience only,
 //! not a security boundary; unlocking stays with the operating system.
 //!

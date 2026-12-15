@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `nutus gpg …` and the `nutus-gpg` shim (DESIGN.md, "OpenPGP signatures"
-//! and "OpenPGP certificate").
+//! `nutus gpg …` and the `nutus-gpg` shim (docs/design/features.md,
+//! "OpenPGP signatures").
 
 use std::io::{Read, Write};
 use std::path::Path;

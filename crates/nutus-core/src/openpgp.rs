@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! OpenPGP for Git signing (DESIGN.md, "OpenPGP signatures"): v4 public key
+//! OpenPGP for Git signing (docs/design/features.md, "OpenPGP signatures"): v4 public key
 //! packets and fingerprints made from a phone key, v4 signatures whose digest
 //! the laptop computes and the phone signs, certificates, ASCII armour and,
 //! with the `openpgp-secret` feature, reading `gpg --export-secret-keys`.
