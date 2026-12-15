@@ -45,6 +45,7 @@ import dev.nutus.core.blePairingAdvTag
 import dev.nutus.core.link.LinkEvent
 import dev.nutus.app.keys.KeyRequests
 import dev.nutus.app.push.Push
+import dev.nutus.app.push.PushFlavor
 import dev.nutus.core.link.NtfyLink
 import dev.nutus.core.link.PhoneLink
 import dev.nutus.core.link.RequestHandler
@@ -112,6 +113,7 @@ class NutusService : Service() {
         super.onCreate()
         startInForeground()
         worker = Executors.newSingleThreadExecutor { Thread(it, "nutus-link") }
+        PushFlavor.start(this)
         try {
             val vault = Vault(this)
             keys = PhoneKeys(vault)
@@ -350,8 +352,10 @@ class NutusService : Service() {
 
     /** Endpoints or the distributor changed: refresh what the screen shows. */
     fun pushChanged() {
-        val ready = Push.ready(this)
-        val with = keys.laptops.filter { Push.endpoint(this, it) != null }.map { it.idHex }.toSet()
+        // The Google build's Firebase token reaches every laptop.
+        val builtIn = PushFlavor.address(this) != null
+        val ready = builtIn || Push.ready(this)
+        val with = keys.laptops.filter { builtIn || Push.endpoint(this, it) != null }.map { it.idHex }.toSet()
         Nutus.update { it.copy(pushReady = ready, pushEndpoints = with) }
     }
 
@@ -458,6 +462,7 @@ class NutusService : Service() {
             },
             now = ::networkTime,
             pushEndpoint = { Push.endpoint(this, it) },
+            pushAddress = { PushFlavor.address(this) },
         )
         return object : GattServer.Handler {
             override fun onSubscribed() {

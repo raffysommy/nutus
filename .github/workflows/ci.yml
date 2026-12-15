@@ -72,7 +72,7 @@ jobs:
         working-directory: android
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
-        run: ./gradlew --no-daemon :core:testDebugUnitTest :app:assembleDebug :app:lintDebug
+        run: ./gradlew --no-daemon :core:testDebugUnitTest :app:assembleDebug :app:lintFossDebug :app:lintGmsDebug
 
   # Two release builds of the same commit in different directories, without
   # shared caches, must give identical files (docs/reproducible-builds.md).

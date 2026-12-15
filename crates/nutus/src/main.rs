@@ -327,8 +327,14 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
                     p.phone_name,
                     pairing::fingerprint(&p.phone_x25519)
                 );
-                match &p.push_endpoint {
-                    Some(_) => println!("          away from Bluetooth: through {}", p.ntfy),
+                match nutus::ntfy::Wake::of(p) {
+                    Some(nutus::ntfy::Wake::Fcm { relay, .. }) => println!(
+                        "          away from Bluetooth: through {}, woken by Firebase via {relay}",
+                        p.ntfy
+                    ),
+                    Some(nutus::ntfy::Wake::UnifiedPush(_)) => {
+                        println!("          away from Bluetooth: through {}", p.ntfy)
+                    }
                     None => println!(
                         "          away from Bluetooth: not set up (set it up in the app, then \
                          connect once over Bluetooth)"
@@ -919,10 +925,12 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
 
     let store = std::sync::Arc::new(std::sync::Mutex::new(store));
     let s2 = store.clone();
-    let on_endpoint = move |p: &nutus::store::Pairing, url: &str| {
+    let on_endpoint = move |p: &nutus::store::Pairing,
+                            url: Option<&str>,
+                            addr: Option<&nutus_core::msg::PushAddress>| {
         tokio::task::block_in_place(|| match s2.lock() {
-            Ok(mut s) => match s.set_push_endpoint(&p.id, url) {
-                Ok(true) => tracing::info!(phone = p.phone_name, "push endpoint updated"),
+            Ok(mut s) => match s.set_push(&p.id, url, addr) {
+                Ok(true) => tracing::info!(phone = p.phone_name, "push address updated"),
                 Ok(false) => {}
                 Err(e) => tracing::warn!("saving the push endpoint: {e}"),
             },

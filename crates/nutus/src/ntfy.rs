@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64ct::{Base64, Encoding};
 use futures::StreamExt;
 use nutus_core::hybrid::{StaticIdentity, oneway};
-use nutus_core::msg::{Message, decode_envelope, encode_envelope};
+use nutus_core::msg::{Message, PUSH_KIND_FCM, PushAddress, decode_envelope, encode_envelope};
 use nutus_core::ntfy::{self as rules, MAX_BODY_LEN, MAX_FRAME_LEN, NtfyItem};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -33,6 +33,11 @@ pub enum NtfyError {
     RateLimited,
     #[error("request too large for ntfy: {0} bytes")]
     TooLarge(usize),
+    #[error(
+        "Firebase no longer knows the phone's address; open nutus on the phone and \
+         connect once over Bluetooth"
+    )]
+    Unregistered,
     #[error("the phone did not answer over ntfy in time")]
     Timeout,
     #[error("ntfy subscription ended")]
@@ -90,6 +95,25 @@ impl Client {
             .send()
             .await
             .map_err(http)?;
+        status(r).map(drop)
+    }
+
+    /// Wakes a phone through Firebase: `POST <relay>/wake` with its FCM
+    /// token (`ntfy.md`).
+    pub async fn wake_fcm(&self, relay: &str, token: &str) -> Result<(), NtfyError> {
+        rules::check_endpoint(relay).map_err(|e| NtfyError::Http(e.to_string()))?;
+        let r = self
+            .http
+            .post(format!("{}/wake", relay.trim_end_matches('/')))
+            .header("Content-Type", "application/json")
+            .body(serde_json::json!({ "token": token }).to_string())
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(http)?;
+        if r.status().as_u16() == 410 {
+            return Err(NtfyError::Unregistered);
+        }
         status(r).map(drop)
     }
 
@@ -176,11 +200,11 @@ pub async fn request(
     msg: Message,
     limit: Duration,
 ) -> Result<Message, String> {
-    let endpoint = target.pairing.push_endpoint.as_deref().ok_or_else(|| {
+    let wake = Wake::of(&target.pairing).ok_or_else(|| {
         format!(
-            "phone {} not connected, and it has not reported a push endpoint: \
-             install a UnifiedPush distributor (the ntfy app) on the phone and \
-             connect once over Bluetooth",
+            "phone {} not connected, and it has not said how to wake it: install a \
+             UnifiedPush distributor (the ntfy app) on the phone, or the nutus build \
+             with Firebase, and connect once over Bluetooth",
             target.pairing.phone_name
         )
     })?;
@@ -204,7 +228,11 @@ pub async fn request(
         .publish(&target.pairing.ntfy, &req_topic, &frame)
         .await
         .map_err(|e| e.to_string())?;
-    client.wake(endpoint).await.map_err(|e| e.to_string())?;
+    match wake {
+        Wake::Fcm { relay, token } => client.wake_fcm(relay, token).await,
+        Wake::UnifiedPush(endpoint) => client.wake(endpoint).await,
+    }
+    .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + limit.min(Duration::from_secs(rules::REQUEST_LIMIT_SECS));
     loop {
         let frame = match tokio::time::timeout_at(deadline, frames.recv()).await {
@@ -232,8 +260,31 @@ pub async fn request(
     }
 }
 
-/// Persists a push endpoint the phone reported for a pairing.
-pub type OnEndpoint = Arc<dyn Fn(&Pairing, &str) + Send + Sync>;
+/// The wake relay used for a Firebase address that names none.
+pub const DEFAULT_WAKE_RELAY: &str = "https://nutus-relay.raffysommy.workers.dev";
+
+/// How to wake the phone of a pairing (`ntfy.md`): a known push address
+/// first, the UnifiedPush endpoint otherwise.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wake<'a> {
+    Fcm { relay: &'a str, token: &'a str },
+    UnifiedPush(&'a str),
+}
+
+impl<'a> Wake<'a> {
+    pub fn of(p: &'a Pairing) -> Option<Self> {
+        match &p.push_address {
+            Some(a) if a.kind == PUSH_KIND_FCM => Some(Wake::Fcm {
+                relay: a.relay.as_deref().unwrap_or(DEFAULT_WAKE_RELAY),
+                token: &a.address,
+            }),
+            _ => p.push_endpoint.as_deref().map(Wake::UnifiedPush),
+        }
+    }
+}
+
+/// Persists how the phone of a pairing said to wake it.
+pub type OnEndpoint = Arc<dyn Fn(&Pairing, Option<&str>, Option<&PushAddress>) + Send + Sync>;
 
 /// The daemon's [`Fallback`]: ntfy, after a 2 s grace for BLE.
 pub struct NtfyFallback {
@@ -271,10 +322,10 @@ impl Fallback for NtfyFallback {
         let client = self.client.clone();
         let identity = self.identity.clone();
         let requeue = self.requeue.clone();
-        // The phone most likely to answer: one with an endpoint.
+        // The phone most likely to answer: one that can be woken.
         let target = targets
             .iter()
-            .find(|t| t.pairing.push_endpoint.is_some())
+            .find(|t| Wake::of(&t.pairing).is_some())
             .or(targets.first())
             .cloned();
         tokio::spawn(async move {
@@ -323,14 +374,32 @@ impl Fallback for NtfyFallback {
         });
     }
 
-    fn endpoint(&self, pairing: &Pairing, url: &str) {
-        if rules::check_endpoint(url).is_ok() {
-            (self.on_endpoint)(pairing, url);
-        } else {
-            tracing::warn!(
-                phone = pairing.phone_name,
-                "ignoring a push endpoint that is not https"
-            );
+    fn push(&self, pairing: &Pairing, endpoint: Option<&str>, address: Option<&PushAddress>) {
+        let endpoint = endpoint.filter(|url| {
+            let ok = rules::check_endpoint(url).is_ok();
+            if !ok {
+                tracing::warn!(
+                    phone = pairing.phone_name,
+                    "ignoring a push endpoint that is not https"
+                );
+            }
+            ok
+        });
+        let address = address.filter(|a| {
+            let ok = a.address.len() <= 1024
+                && a.relay
+                    .as_deref()
+                    .is_none_or(|r| rules::check_endpoint(r).is_ok());
+            if !ok {
+                tracing::warn!(
+                    phone = pairing.phone_name,
+                    "ignoring a malformed push address"
+                );
+            }
+            ok
+        });
+        if endpoint.is_some() || address.is_some() {
+            (self.on_endpoint)(pairing, endpoint, address);
         }
     }
 }

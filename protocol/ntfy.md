@@ -40,6 +40,28 @@ laptop in `hello-ack` key 3, in every BLE session while it has one. The
 laptop keeps the last one per pairing. It must be an `https` URL (`http`
 only for a loopback host, for tests).
 
+### Other push addresses
+
+A phone build without a UnifiedPush distributor reports a `push-address`
+in `hello-ack` key 4 instead (or as well). Its `kind` is open text; a
+laptop ignores kinds it does not know. Known kinds:
+
+- `"fcm"`: `address` is a Firebase Cloud Messaging registration token, and
+  `relay` the `https` base URL of the wake relay that holds the Firebase
+  key of the phone's build (a laptop may fall back to a relay it is
+  configured with). The wake is `POST <relay>/wake` with the JSON body
+  `{"token": "<address>"}`. The relay sends the token an FCM data message
+  `{"nutus": "wake"}` at high priority with a 120 s time to live, and
+  answers 204 when sent, 410 when Firebase no longer knows the token (the
+  laptop drops it), 429 when rate-limited, and 400, 502 or 503 otherwise.
+  The relay sees which tokens are woken and when, and nothing else.
+
+When a pairing has both, the laptop wakes through key 4 if it knows the
+kind, and through key 3 otherwise. A `hello-ack` that carries key 3 or
+key 4 replaces both for that pairing (an absent one is forgotten, so
+switching between builds works); one with neither changes nothing, since
+the phone may not have its address yet.
+
 Before protocol version 1 was released, requests were posted whole to the
 push address. That limited them to 4096 bytes (the UnifiedPush message
 limit), which an SSH request with RSA-4096 keys through a forwarded agent

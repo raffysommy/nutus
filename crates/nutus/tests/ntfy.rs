@@ -41,6 +41,8 @@ struct FakeNtfy {
     pushed: Arc<Mutex<Vec<Vec<u8>>>>,
     /// Request frames the phone read from `req`, in order.
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// Tokens woken through the fake relay.
+    fcm_wakes: Arc<Mutex<Vec<String>>>,
     /// Attachment bodies, by number.
     files: Arc<Mutex<Vec<String>>>,
     /// The pairing's `req` topic, where the laptop publishes requests.
@@ -60,6 +62,7 @@ impl FakeNtfy {
             published,
             pushed: Arc::default(),
             requests: Arc::default(),
+            fcm_wakes: Arc::default(),
             files: Arc::default(),
             req_topic: Mutex::new(None),
             resp_topic: Mutex::new(None),
@@ -105,6 +108,56 @@ impl FakeNtfy {
         format!("{v}\n")
     }
 
+    /// The phone, woken: polls `req` over the freshness window and answers
+    /// each request it has not answered yet (the replay cache drops repeats).
+    fn answer_req(
+        &self,
+        phone: &FakePhone,
+        laptop: &PeerKeys,
+        cache: &Mutex<nutus_core::ntfy::ReplayCache>,
+    ) {
+        // The phone polls `req` for the freshness window and answers
+        // what it has not answered yet (the replay cache drops repeats).
+        let req = self.req_topic.lock().unwrap().clone().unwrap();
+        let since = nutus::channel::now().saturating_sub(nutus_core::ntfy::FRESH_SECS);
+        let pending: Vec<(u64, String)> = self
+            .topics
+            .lock()
+            .unwrap()
+            .get(&req)
+            .map(|t| t.iter().filter(|(t, _)| *t >= since).cloned().collect())
+            .unwrap_or_default();
+        for (t, text) in pending {
+            // What the phone does with each line of `GET /<req>/json?poll=1`.
+            let frame = match nutus_core::ntfy::parse_line(&self.json_line(t, &text), &self.url) {
+                Some(NtfyItem::Frame { frame }) => frame,
+                Some(NtfyItem::Attachment { url }) => {
+                    let n: usize = url.rsplit('/').next().unwrap().parse().unwrap();
+                    let body = self.files.lock().unwrap()[n].clone();
+                    let Some(f) = nutus_core::ntfy::decode_body(body.as_bytes()) else {
+                        continue;
+                    };
+                    f
+                }
+                None => continue,
+            };
+            {
+                let mut seen = self.requests.lock().unwrap();
+                if !seen.contains(&frame) {
+                    seen.push(frame.clone());
+                }
+            }
+            let resp = {
+                let mut c = cache.lock().unwrap();
+                phone.ntfy_answer(laptop, &frame, &mut c, &mut Served::default())
+            };
+            if let Some(frame) = resp {
+                let topic = self.resp_topic.lock().unwrap().clone().unwrap();
+                self.publish(&topic, Base64::encode_string(&frame));
+            }
+        }
+    }
+
     async fn handle(
         &self,
         s: TcpStream,
@@ -137,48 +190,25 @@ impl FakeNtfy {
         let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
         if method == "POST" && target.starts_with("/up/") {
             self.pushed.lock().unwrap().push(body.clone());
-            // The phone polls `req` for the freshness window and answers
-            // what it has not answered yet (the replay cache drops repeats).
-            let req = self.req_topic.lock().unwrap().clone().unwrap();
-            let since = nutus::channel::now().saturating_sub(nutus_core::ntfy::FRESH_SECS);
-            let pending: Vec<(u64, String)> = self
-                .topics
+            self.answer_req(phone, laptop, cache);
+            s.write_all(ok).await.unwrap();
+        } else if method == "POST" && target == "/wake" {
+            // The wake relay: a known token is woken like a UnifiedPush push.
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            if v["token"] != "fcm-token-1" {
+                s.write_all(b"HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                return;
+            }
+            self.fcm_wakes
                 .lock()
                 .unwrap()
-                .get(&req)
-                .map(|t| t.iter().filter(|(t, _)| *t >= since).cloned().collect())
-                .unwrap_or_default();
-            for (t, text) in pending {
-                // What the phone does with each line of `GET /<req>/json?poll=1`.
-                let frame = match nutus_core::ntfy::parse_line(&self.json_line(t, &text), &self.url)
-                {
-                    Some(NtfyItem::Frame { frame }) => frame,
-                    Some(NtfyItem::Attachment { url }) => {
-                        let n: usize = url.rsplit('/').next().unwrap().parse().unwrap();
-                        let body = self.files.lock().unwrap()[n].clone();
-                        let Some(f) = nutus_core::ntfy::decode_body(body.as_bytes()) else {
-                            continue;
-                        };
-                        f
-                    }
-                    None => continue,
-                };
-                {
-                    let mut seen = self.requests.lock().unwrap();
-                    if !seen.contains(&frame) {
-                        seen.push(frame.clone());
-                    }
-                }
-                let resp = {
-                    let mut c = cache.lock().unwrap();
-                    phone.ntfy_answer(laptop, &frame, &mut c, &mut Served::default())
-                };
-                if let Some(frame) = resp {
-                    let topic = self.resp_topic.lock().unwrap().clone().unwrap();
-                    self.publish(&topic, Base64::encode_string(&frame));
-                }
-            }
-            s.write_all(ok).await.unwrap();
+                .push(v["token"].as_str().unwrap().to_owned());
+            self.answer_req(phone, laptop, cache);
+            s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
         } else if method == "GET" && target.starts_with("/file/") {
             let n: usize = target.trim_start_matches("/file/").parse().unwrap();
             let file = self.files.lock().unwrap()[n].clone();
@@ -368,7 +398,7 @@ async fn daemon_falls_back_to_ntfy_after_two_seconds() {
     let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
     let (st_tx, _st_rx) = watch::channel(LinkStatus::default());
     let fallback =
-        NtfyFallback::new(r.laptop.clone(), cmd_tx.clone(), Arc::new(|_, _| {})).unwrap();
+        NtfyFallback::new(r.laptop.clone(), cmd_tx.clone(), Arc::new(|_, _, _| {})).unwrap();
     let (laptop, target) = (r.laptop.clone(), r.target.clone());
     let d = tokio::spawn(async move {
         daemon::run(
@@ -403,7 +433,7 @@ async fn import_rotate_and_totp_are_never_sent_over_ntfy() {
     let (cmd_tx, _cmd_rx) = mpsc::channel(4);
     let (_st_tx, st_rx) = watch::channel(LinkStatus::default());
     let fallback =
-        NtfyFallback::new(r.laptop.clone(), cmd_tx.clone(), Arc::new(|_, _| {})).unwrap();
+        NtfyFallback::new(r.laptop.clone(), cmd_tx.clone(), Arc::new(|_, _, _| {})).unwrap();
     let msgs = [
         Message::ImportKey(ImportKey {
             purpose: Purpose::SshAuth,
@@ -459,7 +489,7 @@ async fn no_endpoint_is_a_clear_error() {
     )
     .await
     .unwrap_err();
-    assert!(e.contains("push endpoint"), "{e}");
+    assert!(e.contains("how to wake it"), "{e}");
 }
 
 /// A phone reachable over (loopback) BLE.
@@ -479,14 +509,27 @@ impl Connector for Ble {
 async fn endpoint_from_hello_ack_is_recorded() {
     let r = rig().await;
     *r.phone.push_endpoint.lock().unwrap() = Some("https://ntfy.example/upXyZ?up=1".into());
-    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let addr = nutus_core::msg::PushAddress {
+        kind: "fcm".into(),
+        address: "token-1".into(),
+        relay: Some("https://relay.example".into()),
+    };
+    *r.phone.push_address.lock().unwrap() = Some(addr.clone());
+    type Seen = (Option<String>, Option<nutus_core::msg::PushAddress>);
+    let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let s2 = seen.clone();
     let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
     let (st_tx, mut st_rx) = watch::channel(LinkStatus::default());
     let fallback = NtfyFallback::new(
         r.laptop.clone(),
         cmd_tx.clone(),
-        Arc::new(move |_: &Pairing, url: &str| s2.lock().unwrap().push(url.to_owned())),
+        Arc::new(
+            move |_: &Pairing, url: Option<&str>, a: Option<&nutus_core::msg::PushAddress>| {
+                s2.lock()
+                    .unwrap()
+                    .push((url.map(str::to_owned), a.cloned()));
+            },
+        ),
     )
     .unwrap();
     let (laptop, target, phone) = (r.laptop.clone(), r.target.clone(), r.phone.clone());
@@ -510,8 +553,11 @@ async fn endpoint_from_hello_ack_is_recorded() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
-        *seen.lock().unwrap(),
-        vec!["https://ntfy.example/upXyZ?up=1".to_owned()]
+        seen.lock().unwrap()[0],
+        (
+            Some("https://ntfy.example/upXyZ?up=1".to_owned()),
+            Some(addr)
+        )
     );
     d.abort();
 }
@@ -559,4 +605,32 @@ async fn a_large_forwarded_rsa_login_goes_through() {
         r.ntfy.pushed.lock().unwrap().as_slice(),
         [nutus_core::ntfy::WAKE.to_vec()]
     );
+}
+
+/// A phone that reported a Firebase address is woken through its relay,
+/// not its UnifiedPush endpoint; a token Firebase forgot is a clear error.
+#[tokio::test(flavor = "multi_thread")]
+async fn firebase_wake_goes_through_the_relay() {
+    let mut r = rig().await;
+    r.target.pairing.push_address = Some(nutus_core::msg::PushAddress {
+        kind: "fcm".into(),
+        address: "fcm-token-1".into(),
+        relay: Some(r.ntfy.url.clone()),
+    });
+    let client = ntfy::Client::new().unwrap();
+    let limit = Duration::from_secs(10);
+    let pong = ntfy::request(&client, &r.laptop, &r.target, Message::Ping, limit).await;
+    assert_eq!(pong, Ok(Message::Pong));
+    assert_eq!(r.ntfy.fcm_wakes.lock().unwrap().as_slice(), ["fcm-token-1"]);
+    assert!(r.ntfy.pushed.lock().unwrap().is_empty());
+
+    r.target.pairing.push_address.as_mut().unwrap().address = "forgotten".into();
+    let gone = ntfy::request(&client, &r.laptop, &r.target, Message::Ping, limit).await;
+    assert!(gone.unwrap_err().contains("Firebase no longer knows"));
+
+    // An unknown kind is ignored: UnifiedPush again.
+    r.target.pairing.push_address.as_mut().unwrap().kind = "apns".into();
+    let pong = ntfy::request(&client, &r.laptop, &r.target, Message::Ping, limit).await;
+    assert_eq!(pong, Ok(Message::Pong));
+    assert_eq!(r.ntfy.pushed.lock().unwrap().len(), 1);
 }

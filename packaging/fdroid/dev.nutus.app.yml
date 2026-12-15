@@ -15,7 +15,7 @@ AutoName: nutus
 RepoType: git
 Repo: https://github.com/raffysommy/nutus.git
 # The APK is reproducible (scripts/reproducible-build.sh): F-Droid ships the
-# developer's signed APK once its own build matches it.
+# developer's signed APK of the foss flavor once its own build matches it.
 Binaries: https://github.com/raffysommy/nutus/releases/download/v%v/nutus.apk
 
 Builds:
@@ -27,8 +27,12 @@ Builds:
       - apt-get update
       - apt-get install -y python3
     gradle:
-      - release
+      - foss
     prebuild:
+      # The foss flavor has no Google code; drop the gms flavor's Firebase
+      # dependency and config so the scanner sees none either.
+      - sed -i -e '/firebase/d' build.gradle.kts ../gradle/libs.versions.toml
+      - rm -rf src/gms
       # The toolchain itself is pinned by rust-toolchain.toml.
       - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
       - source $HOME/.cargo/env

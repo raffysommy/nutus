@@ -19,9 +19,15 @@ This guide takes you from nothing to a working setup in about 15 minutes.
 
 ## 1. Install the app on the phone
 
-Install nutus from F-Droid, or download `nutus.apk` from the project's
-GitHub releases and open it on the phone (allow installing from your
-browser when Android asks).
+Install nutus from F-Droid, or download it from the project's GitHub
+releases and open it on the phone (allow installing from your browser when
+Android asks). GitHub has two builds:
+
+- `nutus.apk`, the same as F-Droid: no Google code.
+- `nutus-gms.apk`: also uses Firebase, so the phone can be reached when
+  it's away from the laptop without installing anything else (see step 8).
+
+Both keep your keys if you switch from one to the other.
 
 Open nutus. The **Home** tab shows a short checklist:
 
@@ -193,9 +199,10 @@ key is on the phone, nutus offers to delete the file from the laptop. See
 
 Out of Bluetooth range, the laptop can still reach the phone through an
 [ntfy](https://ntfy.sh) server for SSH logins and Git signing (never for
-sign-in codes or imports). Install the **ntfy** app from F-Droid on the
-phone, then in nutus open **Laptops** and tap **Set up push**. Details and
-the choice of server: [ntfy.md](ntfy.md).
+sign-in codes or imports). With `nutus-gms.apk` this works by itself
+after the next Bluetooth connection. Otherwise, install the **ntfy** app
+on the phone, then in nutus open **Laptops** and tap **Set up push**.
+Details and the choice of server: [ntfy.md](ntfy.md).
 
 ## Everyday use
 

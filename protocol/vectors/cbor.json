@@ -64,6 +64,30 @@
       "cbor": "a5000101020250c8566b63ba44e5014821ff2796e29124031a6b1c0b4004a400010167506978656c20390281697374726f6e67626f7803782368747470733a2f2f6e7466792e73682f75704162436445663031323334353f75703d31"
     },
     {
+      "name": "hello-ack-fcm",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "capabilities": [
+            "strongbox"
+          ],
+          "name": "Pixel 9",
+          "push_address": {
+            "address": "fcm-registration-token-0123456789:APA91b",
+            "kind": "fcm",
+            "relay": "https://relay.example.org"
+          },
+          "version": 1
+        },
+        "id": "c8566b63ba44e5014821ff2796e29124",
+        "ts": 1797000000,
+        "type": "hello-ack",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 2, 2: h'c8566b63ba44e5014821ff2796e29124', 3: 1797000000, 4: {0: 1, 1: \"Pixel 9\", 2: [\"strongbox\"], 4: {0: \"fcm\", 1: \"fcm-registration-token-0123456789:APA91b\", 2: \"https://relay.example.org\"}}}",
+      "cbor": "a5000101020250c8566b63ba44e5014821ff2796e29124031a6b1c0b4004a400010167506978656c20390281697374726f6e67626f7804a3006366636d01782866636d2d726567697374726174696f6e2d746f6b656e2d303132333435363738393a41504139316202781968747470733a2f2f72656c61792e6578616d706c652e6f7267"
+    },
+    {
       "name": "ping",
       "kind": "envelope",
       "value": {

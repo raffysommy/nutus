@@ -11,3 +11,6 @@ extension/dist/
 __pycache__/
 .venv/
 /dist/
+
+# Secrets kept next to the checkout, never committed (Firebase service-account key).
+/.secrets/

@@ -1,17 +1,30 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Away from Bluetooth: ntfy setup
 
-When the laptop cannot reach the phone over Bluetooth, `nutus` sends the
-request through an ntfy server instead. The server is untrusted: it relays
-Noise-encrypted messages and sees only their size and timing (the protocol
-is in `protocol/ntfy.md`).
+When the laptop cannot reach the phone over Bluetooth, `nutus` leaves the
+request on an ntfy server and wakes the phone with a push message that
+says only "wake"; the phone then fetches the request and answers through
+the same server. The server is untrusted: it relays Noise-encrypted
+messages and sees only their size and timing (the protocol is in
+`protocol/ntfy.md`).
+
+There are two ways to wake the phone, one per build of the app:
+
+- **F-Droid build (`nutus.apk`):** through a UnifiedPush app such as ntfy
+  (setup below).
+- **Google build (`nutus-gms.apk`, GitHub releases):** through Firebase,
+  like most Android apps. Nothing to install or set up: the laptop learns
+  the phone's Firebase address in the next Bluetooth session. The wake goes
+  through a small relay that holds the Firebase key (`relay/`); it sees
+  which phone is woken and when, nothing else. This build includes
+  Google's non-free Firebase library (see `COPYING.gms`).
 
 Over ntfy the phone serves SSH logins and Git signatures, with stricter
 approval rules (`docs/DESIGN.md`, Policy). TOTP codes and key import are
 Bluetooth-only: the phone refuses them over ntfy, and the laptop does not
 send them.
 
-## Setup
+## Setup (F-Droid build)
 
 1. Install a UnifiedPush distributor on the phone. The usual one is the
    **ntfy** app:
@@ -40,10 +53,12 @@ current figures are on <https://ntfy.sh/#pricing>):
 
 - a burst of 60 requests, then one every 5 seconds;
 - 250 messages a day;
-- messages up to 4 KB (nutus requests fit);
+- messages up to 4 KB; larger requests (RSA keys, forwarded agents) are
+  sent as attachments, which ntfy.sh also allows;
 - messages cached for 12 hours.
 
-Each request costs one message to the phone and one back. SSH key listings
+Each request costs three messages: the request, the wake (with the
+F-Droid build) and the answer. SSH key listings
 use the laptop's cache while the phone is away, so they cost nothing.
 
 ## Self-hosting
@@ -54,11 +69,12 @@ from third parties. ntfy is a single Go binary; see
 
 1. Run ntfy behind HTTPS. nutus refuses plain `http` push addresses,
    except on `localhost`.
-2. Topics: nutus needs anonymous write to its response topic and
-   anonymous read and write to the phone's UnifiedPush topic, the same as
-   ntfy.sh. If you enable `auth-default-access: deny-all`, allow `up*`
-   topics (UnifiedPush) and the 32-character response topics, or give
-   access per topic.
+2. Topics: nutus needs anonymous read and write to its request and
+   response topics (32 characters each) and to the phone's UnifiedPush
+   topic, the same as ntfy.sh. If you enable `auth-default-access:
+   deny-all`, allow `up*` topics (UnifiedPush) and the 32-character
+   topics, or give access per topic. Allow attachments for large
+   requests.
 3. On the laptop, pair with `nutus pair --ntfy https://ntfy.example.org`.
    Responses go to that server.
 4. In the ntfy app, set the default server to the same address

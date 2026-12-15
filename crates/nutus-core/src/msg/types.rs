@@ -220,7 +220,8 @@ pub struct Hello {
     pub capabilities: Vec<String>,
 }
 
-/// HelloAck: `{0: version, 1: name, 2: [* capability], ? 3: push endpoint}`.
+/// HelloAck: `{0: version, 1: name, 2: [* capability], ? 3: push endpoint,
+/// ? 4: push address}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HelloAck {
@@ -231,7 +232,27 @@ pub struct HelloAck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub push_endpoint: Option<String>,
+    /// Another way to wake the phone, such as Firebase (`ntfy.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub push_address: Option<PushAddress>,
 }
+
+/// PushAddress: `{0: kind, 1: address, ? 2: relay}`. `kind` is open text:
+/// `"fcm"` is a Firebase Cloud Messaging registration token, woken through
+/// the wake relay at `relay` (`ntfy.md`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PushAddress {
+    pub kind: String,
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub relay: Option<String>,
+}
+
+/// The [`PushAddress::kind`] of a Firebase Cloud Messaging token.
+pub const PUSH_KIND_FCM: &str = "fcm";
 
 /// PairConfirm: `{0: accepted, ? 1: adv-key}`. Sent by each side over the
 /// new session once its user has accepted or rejected the pairing; a pairing

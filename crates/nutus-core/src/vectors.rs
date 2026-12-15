@@ -226,6 +226,7 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
                     name: "Pixel 9".into(),
                     capabilities: vec!["strongbox".into()],
                     push_endpoint: None,
+                    push_address: None,
                 }),
             ),
         ),
@@ -238,6 +239,24 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
                     name: "Pixel 9".into(),
                     capabilities: vec!["strongbox".into()],
                     push_endpoint: Some("https://ntfy.sh/upAbCdEf012345?up=1".into()),
+                    push_address: None,
+                }),
+            ),
+        ),
+        (
+            "hello-ack-fcm",
+            env(
+                "hello-ack",
+                Message::HelloAck(HelloAck {
+                    version: 1,
+                    name: "Pixel 9".into(),
+                    capabilities: vec!["strongbox".into()],
+                    push_endpoint: None,
+                    push_address: Some(PushAddress {
+                        kind: PUSH_KIND_FCM.into(),
+                        address: "fcm-registration-token-0123456789:APA91b".into(),
+                        relay: Some("https://relay.example.org".into()),
+                    }),
                 }),
             ),
         ),

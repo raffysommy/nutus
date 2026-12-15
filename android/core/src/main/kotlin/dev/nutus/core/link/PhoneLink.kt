@@ -11,6 +11,7 @@ import dev.nutus.core.encodeEnvelope
 import dev.nutus.core.proto.Envelope
 import dev.nutus.core.proto.HelloAck
 import dev.nutus.core.proto.Message
+import dev.nutus.core.proto.PushAddress
 import dev.nutus.core.proto.PairConfirm
 import dev.nutus.core.proto.PairingQr
 import dev.nutus.core.proto.Via
@@ -80,6 +81,8 @@ class PhoneLink(
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
     /** This phone's UnifiedPush endpoint for a laptop, reported in HelloAck. */
     private val pushEndpoint: (PairedLaptop) -> String? = { null },
+    /** This phone's other push address (Firebase), reported in HelloAck. */
+    private val pushAddress: () -> PushAddress? = { null },
 ) {
     private var closed = false
     private var session: Session? = null
@@ -168,7 +171,9 @@ class PhoneLink(
         val reply: Message = when (val m = env.msg) {
             is Message.Hello -> {
                 if (PROTOCOL_VERSION !in m.v1.versions) throw LinkException("laptop speaks ${m.v1.versions}")
-                Message.HelloAck(HelloAck(PROTOCOL_VERSION, phoneName, emptyList(), laptop?.let(pushEndpoint)))
+                Message.HelloAck(
+                    HelloAck(PROTOCOL_VERSION, phoneName, emptyList(), laptop?.let(pushEndpoint), pushAddress()),
+                )
             }
             is Message.Ping -> {
                 events(LinkEvent.Pinged)

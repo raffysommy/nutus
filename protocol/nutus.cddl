@@ -100,6 +100,16 @@ hello-ack = {
   1 => tstr,                 ; device name
   2 => [* tstr],             ; capabilities
   ? 3 => tstr,               ; phone's UnifiedPush endpoint for this pairing (ntfy.md)
+  ? 4 => push-address,       ; another way to wake the phone (ntfy.md)
+}
+
+; Open: a laptop ignores kinds it does not know and keeps using key 3.
+push-kind = "fcm" / tstr
+
+push-address = {
+  0 => push-kind,
+  1 => tstr,                 ; the address: for "fcm", the FCM registration token
+  ? 2 => tstr,               ; for "fcm": the https URL of the wake relay of the phone's build
 }
 
 list-keys = {

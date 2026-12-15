@@ -177,6 +177,7 @@ where
             created: channel::now(),
             ntfy: offer.qr.ntfy_url.clone(),
             push_endpoint: None,
+            push_address: None,
         },
         secrets: PairingSecrets {
             adv_key: Zeroizing::new(adv_key),
