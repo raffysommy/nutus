@@ -20,6 +20,7 @@ hex.workspace = true
 keyring.workspace = true
 # openpgp-secret: `nutus gpg import`.
 nutus-core = { workspace = true, features = ["openpgp-secret"] }
+nutus-pkcs11.workspace = true
 qrcode.workspace = true
 reqwest.workspace = true
 rustls.workspace = true

@@ -91,6 +91,19 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         context: Vec<(String, String)>,
     },
+    /// A PKCS#11 signature over a digest (`libnutus_pkcs11`): the phone's raw
+    /// signature (DER ECDSA or PKCS#1 v1.5). Works over ntfy too.
+    Pkcs11Sign {
+        /// Hex key id.
+        key: String,
+        /// Hex digest.
+        digest: String,
+        /// `sha256`, `sha384` or `sha512`.
+        hash: String,
+        /// Context shown on the phone as reported by the laptop.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        context: Vec<(String, String)>,
+    },
 }
 
 /// A key as `nutus keys` shows it.
@@ -326,7 +339,13 @@ async fn connection(
                 digest,
                 hash,
                 context,
-            }) => pgp_sign(&commands, &key, &digest, hash, context).await,
+            }) => digest_sign(&commands, Purpose::OpenPgp, &key, &digest, hash, context).await,
+            Ok(Request::Pkcs11Sign {
+                key,
+                digest,
+                hash,
+                context,
+            }) => digest_sign(&commands, Purpose::Pkcs11, &key, &digest, hash, context).await,
             Ok(Request::TotpAccounts) => match totp_accounts(&commands).await {
                 Ok(a) => Response {
                     ok: true,
@@ -438,8 +457,10 @@ async fn import(
     }
 }
 
-async fn pgp_sign(
+/// A signature over a digest the caller computed: `openpgp` or `pkcs11`.
+async fn digest_sign(
     commands: &mpsc::Sender<Command>,
+    purpose: Purpose,
     key: &str,
     digest: &str,
     hash: String,
@@ -448,11 +469,16 @@ async fn pgp_sign(
     let (Ok(key_id), Ok(digest)) = (hex::decode(key), hex::decode(digest)) else {
         return Response::err("bad request: key and digest are hex");
     };
+    let kind = if purpose == Purpose::Pkcs11 {
+        PayloadKind::Pkcs11
+    } else {
+        PayloadKind::OpenPgp
+    };
     let msg = Message::SignRequest(SignRequest {
         key_id,
-        purpose: Purpose::OpenPgp,
+        purpose,
         payload: SignPayload {
-            kind: PayloadKind::OpenPgp,
+            kind,
             data: digest,
             hash_alg: Some(hash),
         },

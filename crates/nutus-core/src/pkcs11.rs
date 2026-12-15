@@ -108,8 +108,21 @@ mod tests {
         let input = sign_input(&Alg::EcdsaP256, "sha384", &[3u8; 48]).unwrap();
         let sig: p256::ecdsa::Signature = sk.sign_prehash(&input).unwrap();
         let der = sig.to_der();
-        assert!(verify(&Alg::EcdsaP256, spki.as_bytes(), &input, der.as_bytes()));
-        assert_eq!(ecdsa_der_to_raw(der.as_bytes()).unwrap(), sig.to_bytes().to_vec());
-        assert!(!verify(&Alg::EcdsaP256, spki.as_bytes(), &[4u8; 48], der.as_bytes()));
+        assert!(verify(
+            &Alg::EcdsaP256,
+            spki.as_bytes(),
+            &input,
+            der.as_bytes()
+        ));
+        assert_eq!(
+            ecdsa_der_to_raw(der.as_bytes()).unwrap(),
+            sig.to_bytes().to_vec()
+        );
+        assert!(!verify(
+            &Alg::EcdsaP256,
+            spki.as_bytes(),
+            &[4u8; 48],
+            der.as_bytes()
+        ));
     }
 }

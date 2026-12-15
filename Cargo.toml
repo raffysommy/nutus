@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/nutus-core", "crates/nutus", "crates/nutus-ffi"]
+members = ["crates/nutus-core", "crates/nutus", "crates/nutus-ffi", "crates/nutus-pkcs11"]
 
 [workspace.package]
 version = "0.1.1"
@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 nutus-core = { path = "crates/nutus-core" }
+nutus-pkcs11 = { path = "crates/nutus-pkcs11" }
 async-trait = "=0.1.92"
 btleplug = "=0.13.5"
 clap = { version = "=4.6.10", features = ["derive"] }
@@ -47,6 +48,9 @@ rsa = { version = "=0.10.0", default-features = false, features = ["std", "encod
 signature = { version = "=3.0.0", default-features = false }
 ssh-key = { version = "=0.7.0", default-features = false, features = ["std", "alloc", "ecdsa", "ed25519", "p256", "p384", "p521", "rsa"] }
 pem-rfc7468 = { version = "=1.0.0", features = ["alloc"] }
+cryptoki-sys = "=0.5.0"
+cryptoki = "=0.12.1"
+x509-cert = { version = "=0.3.1", default-features = false, features = ["pem"] }
 rpassword = "=7.5.5"
 tempfile = "=3.27.0"
 snow = { version = "=0.10.3", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom", "std"] }

@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 mod gpg_cmd;
+mod pkcs11_cmd;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -84,15 +85,16 @@ enum Cmd {
     Unpair { phone: String },
     /// Keys on the phone, with origin and protection level.
     Keys,
-    /// Move an existing SSH private key onto the phone (over Bluetooth only).
+    /// Move an existing private key onto the phone (over Bluetooth only).
     Import {
         /// The private key file (OpenSSH, or PEM PKCS#1, PKCS#8 or SEC1).
         file: std::path::PathBuf,
-        /// `ssh-auth` (logins) or `git-ssh` (Git signing).
-        #[arg(long, default_value = "ssh-auth", value_parser = ["ssh-auth", "git-ssh"])]
+        /// `ssh-auth` (logins), `git-ssh` (Git signing) or `pkcs11`
+        /// (certificates and other PKCS#11 apps; ECDSA P-256 or RSA).
+        #[arg(long, default_value = "ssh-auth", value_parser = ["ssh-auth", "git-ssh", "pkcs11"])]
         purpose: String,
         /// `per-use`, `window` or `app-policy` (default: `window` for logins,
-        /// `app-policy` for Git signing).
+        /// `app-policy` otherwise).
         #[arg(long, value_parser = ["per-use", "window", "app-policy"])]
         protection: Option<String>,
         /// Label on the phone (default: the key's comment or the file name).
@@ -123,6 +125,12 @@ enum Cmd {
     Git {
         #[command(subcommand)]
         cmd: GitCmd,
+    },
+    /// Keys for PKCS#11 applications: client certificates in Firefox, VPNs,
+    /// cosign (the module libnutus_pkcs11).
+    Pkcs11 {
+        #[command(subcommand)]
+        cmd: Pkcs11Cmd,
     },
     /// OpenPGP signing for Git (nutus-gpg) with a phone key.
     Gpg {
@@ -228,6 +236,22 @@ enum GpgCmd {
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum Pkcs11Cmd {
+    /// Offer a phone key of purpose pkcs11 through the module.
+    Add {
+        /// The key: its label, or an id prefix from `nutus keys`.
+        key: String,
+        /// Its X.509 certificate (PEM or DER), kept on this laptop.
+        #[arg(long)]
+        cert: Option<PathBuf>,
+    },
+    /// Stop offering a key (it stays on the phone).
+    Remove { key: String },
+    /// The keys the module offers, their URIs and the module's path.
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -383,6 +407,11 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
                     dry_run,
                 },
         } => git_setup(&paths, key.as_deref(), email, local, dry_run).await,
+        Cmd::Pkcs11 { cmd } => match cmd {
+            Pkcs11Cmd::Add { key, cert } => pkcs11_cmd::add(&paths, &key, cert.as_deref()).await,
+            Pkcs11Cmd::Remove { key } => pkcs11_cmd::remove(&paths, &key),
+            Pkcs11Cmd::List => pkcs11_cmd::list(&paths),
+        },
         Cmd::Gpg { cmd } => match cmd {
             GpgCmd::List => gpg_cmd::list(&paths).await,
             GpgCmd::Init { key, name, email } => {
@@ -486,10 +515,10 @@ async fn import(
         .or_else(|| file.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "imported".into());
     let protection = protection.unwrap_or_else(|| {
-        if purpose == "git-ssh" {
-            "app-policy"
-        } else {
+        if purpose == "ssh-auth" {
             "window"
+        } else {
+            "app-policy"
         }
         .into()
     });
@@ -512,11 +541,15 @@ async fn import(
         "imported as {label:?}: stored in {}, protection {}",
         k.storage, k.protection
     );
-    let key = nutus_core::ssh::parse_key(&blob).map_err(|e| e.to_string())?;
-    println!(
-        "{}",
-        nutus_core::ssh::authorized_key(&key, &format!("{label} (nutus)"))
-    );
+    if purpose == "pkcs11" {
+        println!("to offer it to applications: nutus pkcs11 add {label:?} --cert CERT.pem");
+    } else {
+        let key = nutus_core::ssh::parse_key(&blob).map_err(|e| e.to_string())?;
+        println!(
+            "{}",
+            nutus_core::ssh::authorized_key(&key, &format!("{label} (nutus)"))
+        );
+    }
     if k.storage == "software" {
         println!(
             "note: this phone cannot keep the key in its secure hardware; it is stored \
