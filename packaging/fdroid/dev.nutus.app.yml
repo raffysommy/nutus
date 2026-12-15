@@ -19,9 +19,9 @@ Repo: https://github.com/raffysommy/nutus.git
 Binaries: https://github.com/raffysommy/nutus/releases/download/v%v/nutus.apk
 
 Builds:
-  - versionName: 0.0.1
+  - versionName: 0.1.0
     versionCode: 1
-    commit: v0.0.1
+    commit: v0.1.0
     subdir: android/app
     sudo:
       - apt-get update
@@ -48,5 +48,5 @@ AllowedAPKSigningKeys: TODO-release-signing-certificate-sha256
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: 0.0.1
+CurrentVersion: 0.1.0
 CurrentVersionCode: 1
