@@ -1,0 +1,32 @@
+[package]
+name = "nutus-pkcs11"
+description = "PKCS#11 module for keys on the phone (libnutus_pkcs11.so)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nutus-core.workspace = true
+cryptoki-sys.workspace = true
+directories.workspace = true
+hex.workspace = true
+p256.workspace = true
+pem-rfc7468.workspace = true
+rsa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+x509-cert.workspace = true
+
+[dev-dependencies]
+cryptoki.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

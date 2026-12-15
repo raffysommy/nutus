@@ -82,12 +82,17 @@
     <string name="purpose_git_long">Git signing</string>
     <string name="purpose_pgp">OpenPGP</string>
     <string name="purpose_pgp_long">OpenPGP signing</string>
+    <string name="purpose_pkcs11">Certificates</string>
+    <string name="purpose_pkcs11_long">Certificates and other apps (PKCS#11)</string>
+    <string name="purpose_pkcs11_hint">Client certificates in Firefox, VPNs, cosign and other PKCS#11 apps</string>
     <string name="git_app_policy">Automatically within an hour of unlocking, when the laptop is nearby (recommended)</string>
     <string name="git_per_use">Every time, with fingerprint or PIN</string>
     <string name="approve_git_title">Sign Git with %1$s?</string>
     <string name="approve_git_text">%1$s: namespace %2$s</string>
     <string name="approve_pgp_title">Sign with OpenPGP key %1$s?</string>
     <string name="approve_pgp_text">%1$s asks for an OpenPGP signature. The phone sees only a digest: what is signed is reported by the laptop.</string>
+    <string name="approve_pkcs11_title">Sign with key %1$s?</string>
+    <string name="approve_pkcs11_text">An app on %1$s asks for a signature through PKCS#11 (a certificate login, a VPN, a software signature). The phone sees only a digest: which app is asking is reported by the laptop.</string>
     <string name="field_namespace">Namespace</string>
     <string name="approve_import_title">Import key "%1$s"?</string>
     <string name="approve_import_text">%1$s sends an existing key, %2$s</string>
@@ -163,6 +168,7 @@
     <string name="activity_ssh">Logged in with %1$s</string>
     <string name="activity_git">Signed a Git commit with %1$s</string>
     <string name="activity_pgp">Signed with OpenPGP key %1$s</string>
+    <string name="activity_pkcs11">Signed with certificate key %1$s</string>
     <string name="activity_totp">Sign-in code for %1$s</string>
     <string name="activity_import">Imported key %1$s</string>
     <string name="activity_rotate">Replaced key %1$s</string>
@@ -181,6 +187,8 @@
     <string name="group_git_text">Mark your commits and tags as really made by you.</string>
     <string name="group_pgp">OpenPGP signing</string>
     <string name="group_pgp_text">Sign with GnuPG-compatible keys, through nutus-gpg.</string>
+    <string name="group_pkcs11">Certificates and other apps</string>
+    <string name="group_pkcs11_text">Keys for PKCS#11 apps: client certificates, VPNs, cosign. Set up on the laptop with nutus pkcs11.</string>
     <string name="stored_in">Kept in %1$s</string>
     <string name="storage_strongbox">this phone’s security chip (StrongBox)</string>
     <string name="storage_tee">this phone’s secure hardware (TEE)</string>

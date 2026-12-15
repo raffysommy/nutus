@@ -84,6 +84,7 @@ fun purposeName(p: Purpose) = stringResource(
         Purpose.SshAuth -> R.string.purpose_login
         Purpose.GitSsh -> R.string.purpose_git
         Purpose.OpenPgp -> R.string.purpose_pgp
+        Purpose.Pkcs11 -> R.string.purpose_pkcs11
         else -> R.string.purpose_other
     },
 )

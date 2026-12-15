@@ -71,7 +71,7 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           export RUSTFLAGS="--remap-path-prefix=$PWD=/nutus --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME=/home"
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) CARGO_INCREMENTAL=0
-          cargo build --release --locked -p nutus
+          cargo build --release --locked -p nutus -p nutus-pkcs11
           mkdir -p "$RUNNER_TEMP/out"
           cp target/release/nutus "$RUNNER_TEMP/out/nutus-$(rustc -vV | sed -n 's/^host: //p')"
       - name: Tarball
@@ -80,6 +80,7 @@ jobs:
           d="$RUNNER_TEMP/nutus-$v-aarch64-macos"
           mkdir "$d"
           install -m 755 target/release/nutus "$d/nutus"
+          install -m 644 target/release/libnutus_pkcs11.dylib "$d/"
           sed 's|/Users/USER/.cargo/bin/nutus|/usr/local/bin/nutus|' packaging/launchd/dev.nutus.daemon.plist > "$d/dev.nutus.daemon.plist"
           install -m 644 packaging/launchd/INSTALL-macos.txt "$d/INSTALL.txt"
           install -m 644 README.md LICENSE "$d/"

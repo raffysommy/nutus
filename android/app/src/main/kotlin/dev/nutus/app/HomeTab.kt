@@ -202,10 +202,10 @@ private fun ActivityRow(e: JSONObject) {
     val op = e.optString("op")
     val what = when (op) {
         "ssh" -> stringResource(R.string.activity_ssh, e.optString("key"))
-        "git" -> if (e.optString("namespace") == "openpgp") {
-            stringResource(R.string.activity_pgp, e.optString("key"))
-        } else {
-            stringResource(R.string.activity_git, e.optString("key"))
+        "git" -> when (e.optString("namespace")) {
+            "openpgp" -> stringResource(R.string.activity_pgp, e.optString("key"))
+            "pkcs11" -> stringResource(R.string.activity_pkcs11, e.optString("key"))
+            else -> stringResource(R.string.activity_git, e.optString("key"))
         }
         "totp" -> stringResource(R.string.activity_totp, e.optString("account"))
         "import" -> stringResource(R.string.activity_import, e.optString("key"))

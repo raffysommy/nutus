@@ -37,13 +37,18 @@ class KeyRequests(
             record("import", laptop.name, req.label, "error", why)
             reply(ImportResult.Failure(Failure(FailureStatus.Error, why)))
         }
-        if (req.purpose != Purpose.SshAuth && req.purpose != Purpose.GitSsh && req.purpose != Purpose.OpenPgp) {
-            return fail("only ssh-auth, git-ssh and openpgp keys can be imported")
+        if (req.purpose != Purpose.SshAuth && req.purpose != Purpose.GitSsh && req.purpose != Purpose.OpenPgp &&
+            req.purpose != Purpose.Pkcs11
+        ) {
+            return fail("only ssh-auth, git-ssh, openpgp and pkcs11 keys can be imported")
         }
         val plan = try {
             keys.planImport(pkcs8, req.protection)
         } catch (e: Exception) {
             return fail(e.message ?: "unsupported key")
+        }
+        if (req.purpose == Purpose.Pkcs11 && plan.alg != Alg.EcdsaP256 && plan.alg != Alg.Rsa) {
+            return fail("pkcs11 keys are ECDSA P-256 or RSA")
         }
         val fingerprint = runCatching { sshFingerprintSpki(plan.spki) }.getOrDefault("?")
         approvals.askImport(

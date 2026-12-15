@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.SystemClock
 import dev.nutus.app.R
 import dev.nutus.core.link.PairedLaptop
+import dev.nutus.core.proto.Purpose
 import dev.nutus.core.totp.Approver
 import dev.nutus.core.ssh.SshApproval
 import dev.nutus.core.ssh.GitView
@@ -122,11 +123,18 @@ class Approvals(private val context: Context) : Approver, SshApprover {
     override fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) {
         val c = context
         val namespace = view.namespace
+        val pkcs11 = view.key.purpose == Purpose.Pkcs11
         post(
-            title = if (namespace == null) c.getString(R.string.approve_pgp_title, view.key.label)
-            else c.getString(R.string.approve_git_title, view.key.label),
-            text = if (namespace == null) c.getString(R.string.approve_pgp_text, view.laptop)
-            else c.getString(R.string.approve_git_text, view.laptop, namespace),
+            title = when {
+                pkcs11 -> c.getString(R.string.approve_pkcs11_title, view.key.label)
+                namespace == null -> c.getString(R.string.approve_pgp_title, view.key.label)
+                else -> c.getString(R.string.approve_git_title, view.key.label)
+            },
+            text = when {
+                pkcs11 -> c.getString(R.string.approve_pkcs11_text, view.laptop)
+                namespace == null -> c.getString(R.string.approve_pgp_text, view.laptop)
+                else -> c.getString(R.string.approve_git_text, view.laptop, namespace)
+            },
             laptop = view.laptop,
             verified = listOfNotNull(
                 namespace?.let { c.getString(R.string.field_namespace) to it },

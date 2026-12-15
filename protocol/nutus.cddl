@@ -77,7 +77,7 @@ alg        = "ecdsa-p256" / "ecdsa-p384" / "ecdsa-p521" / "ed25519" / "rsa"
 protection = "per-use" / "window" / "app-policy" / tstr
 storage    = "strongbox" / "tee" / "software" / tstr
 key-origin = "generated" / "imported" / tstr
-payload-kind   = "ssh" / "sshsig" / "openpgp" / tstr
+payload-kind   = "ssh" / "sshsig" / "openpgp" / "pkcs11" / tstr
 failure-status = "denied" / "timeout" / "error" / tstr
 
 ; Failure body, shared by every response type. Key -1 marks a failure.
@@ -145,8 +145,8 @@ sign-request = {
 
 sign-payload = {
   0 => payload-kind,
-  1 => bstr,                 ; ssh: data to sign; sshsig: SSHSIG blob; openpgp: digest
-  ? 2 => tstr,               ; openpgp: digest algorithm, e.g. "sha256"
+  1 => bstr,                 ; ssh: data to sign; sshsig: SSHSIG blob; openpgp, pkcs11: digest
+  ? 2 => tstr,               ; openpgp, pkcs11: digest algorithm ("sha256", "sha384", "sha512")
 }
 
 session-bind = {
@@ -157,7 +157,8 @@ session-bind = {
 }
 
 ; ssh and sshsig payloads: the SSH signature (string alg, string blob,
-; protocol/ssh.md); openpgp: raw (DER ECDSA, raw Ed25519 or PKCS#1 v1.5).
+; protocol/ssh.md); openpgp and pkcs11: raw (DER ECDSA, raw Ed25519 or
+; PKCS#1 v1.5). A pkcs11 request names a pkcs11 key (ECDSA P-256 or RSA).
 sign-response = { 0 => bstr } / failure
 
 totp-request = {

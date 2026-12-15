@@ -42,6 +42,14 @@ pub enum NutusError {
     Import(String),
     #[error("{0}")]
     OpenPgp(String),
+    #[error("{0}")]
+    Pkcs11(String),
+}
+
+impl From<nutus_core::pkcs11::Pkcs11Error> for NutusError {
+    fn from(e: nutus_core::pkcs11::Pkcs11Error) -> Self {
+        Self::Pkcs11(e.to_string())
+    }
 }
 
 impl From<nutus_core::openpgp::OpenPgpError> for NutusError {
@@ -942,6 +950,17 @@ pub fn openpgp_sign_input(
     digest: Vec<u8>,
 ) -> Result<Vec<u8>, NutusError> {
     Ok(nutus_core::openpgp::sign_input(alg, &hash, &digest)?)
+}
+
+/// What the Keystore signs for a `pkcs11` key: the digest (ECDSA P-256),
+/// or DigestInfo and digest (RSA); refuses other hashes and algorithms.
+#[uniffi::export]
+pub fn pkcs11_sign_input(
+    alg: msg::Alg,
+    hash: String,
+    digest: Vec<u8>,
+) -> Result<Vec<u8>, NutusError> {
+    Ok(nutus_core::pkcs11::sign_input(&alg, &hash, &digest)?)
 }
 
 /// The PKCS#8 to hand the Keystore (Ed25519 as RFC 8410 v1).

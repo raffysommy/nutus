@@ -5,6 +5,7 @@ import dev.nutus.core.NutusException
 import dev.nutus.core.SshAuthCheck
 import dev.nutus.core.SshHost
 import dev.nutus.core.openpgpSignInput
+import dev.nutus.core.pkcs11SignInput
 import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.link.toHex
 import dev.nutus.core.proto.Alg
@@ -210,6 +211,9 @@ class SshResponder(
             key.purpose == Purpose.OpenPgp && req.payload.kind == PayloadKind.OpenPgp ->
                 return git(laptop, key, req, via, reply, ::refuse)
             key.purpose == Purpose.OpenPgp -> return refuse(key.label, "this key only makes OpenPGP signatures")
+            key.purpose == Purpose.Pkcs11 && req.payload.kind == PayloadKind.Pkcs11 ->
+                return git(laptop, key, req, via, reply, ::refuse)
+            key.purpose == Purpose.Pkcs11 -> return refuse(key.label, "this key only makes PKCS#11 signatures")
             key.purpose == Purpose.SshAuth && req.payload.kind == PayloadKind.Ssh -> {}
             key.purpose == Purpose.GitSsh -> return refuse(key.label, "this key only signs Git objects")
             key.purpose == Purpose.SshAuth -> return refuse(key.label, "this key is not for Git signatures")
@@ -284,7 +288,8 @@ class SshResponder(
 
     /**
      * A Git signature: SSHSIG data for an allowed namespace (`protocol/ssh.md`),
-     * or for an `openpgp` key a bare digest of the hash the key type uses.
+     * or for an `openpgp` key a bare digest of the hash the key type uses; or
+     * a PKCS#11 signature (`pkcs11` key): a SHA-2 digest. Same policy for all.
      */
     private fun git(
         laptop: PairedLaptop,
@@ -294,12 +299,17 @@ class SshResponder(
         reply: (SignResponse) -> Unit,
         refuse: (String, String) -> Unit,
     ) {
-        val openpgp = key.purpose == Purpose.OpenPgp
+        val openpgp = key.purpose == Purpose.OpenPgp || key.purpose == Purpose.Pkcs11
         // What the Keystore signs, the verified namespace (SSHSIG only) and the hash.
         val (data, namespace, hashAlg) = try {
             if (openpgp) {
                 val hash = req.payload.hashAlg ?: return refuse(key.label, "no digest algorithm")
-                Triple(openpgpSignInput(key.alg, hash, req.payload.data), null, hash)
+                val input = if (key.purpose == Purpose.Pkcs11) {
+                    pkcs11SignInput(key.alg, hash, req.payload.data)
+                } else {
+                    openpgpSignInput(key.alg, hash, req.payload.data)
+                }
+                Triple(input, null, hash)
             } else {
                 val c = sshCheckSshsig(req.payload.data, key.spki, req.flags, listOf(sshsigNamespaceGit()))
                 Triple(req.payload.data, c.namespace, c.hashAlg)
@@ -319,7 +329,7 @@ class SshResponder(
             paused = paused(),
         )
         val event = { outcome: String, why: String? ->
-            record(SshEvent(now(), laptop.name, key.label, null, emptyList(), outcome, why, namespace ?: "openpgp"))
+            record(SshEvent(now(), laptop.name, key.label, null, emptyList(), outcome, why, namespace ?: if (key.purpose == Purpose.Pkcs11) "pkcs11" else "openpgp"))
         }
         val ask = { why: String ->
             val view = GitView(laptop.name, key, namespace, hashAlg, req.reported, why)
