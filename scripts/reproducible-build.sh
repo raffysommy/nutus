@@ -5,7 +5,8 @@
 # the unsigned release APK, written to OUT (default: dist/) with SHA256SUMS.
 # Two builds of the same commit, in any directory and by any user, give the
 # same files given the same toolchains: Rust from rust-toolchain.toml, JDK 17+,
-# the Android SDK and NDK versions in the Gradle files.
+# the Android SDK and NDK versions in the Gradle files, and on Linux x86_64
+# cargo-zigbuild 0.25.0 with zig 0.15.2.
 #
 #   scripts/reproducible-build.sh [OUT] [--no-apk]
 set -euo pipefail
@@ -34,8 +35,17 @@ export TZ=UTC LC_ALL=C
 
 mkdir -p "$out"
 target=$(rustc -vV | sed -n 's/^host: //p')
-cargo build --release --locked -p nutus
-cp target/release/nutus "$out/nutus-$target"
+if [[ $target == x86_64-unknown-linux-gnu ]]; then
+    # Linked against glibc 2.28 with zig, so the binary runs on older
+    # distributions too (RHEL 8, Debian 11, Ubuntu 20.04 and later).
+    # Needs cargo-zigbuild 0.25.0 and zig 0.15.2 (`pip install ziglang==0.15.2`).
+    command -v cargo-zigbuild >/dev/null || { echo "cargo-zigbuild is missing (cargo install --locked cargo-zigbuild@0.25.0)" >&2; exit 1; }
+    cargo zigbuild --release --locked -p nutus --target "$target.2.28"
+    cp "target/$target/release/nutus" "$out/nutus-$target"
+else
+    cargo build --release --locked -p nutus
+    cp target/release/nutus "$out/nutus-$target"
+fi
 
 if [[ $apk == 1 ]]; then
     # foss: the F-Droid build (nutus.apk); gms: with Firebase (nutus-gms.apk).

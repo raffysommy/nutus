@@ -53,8 +53,8 @@ locked for a while) needs a tap and your fingerprint first.
 - **You see everything.** Every request shows a notification and goes into
   an activity log on the phone. "Always ask me" turns off all automatic
   approvals with one tap.
-- **Open and verifiable.** Free software (GPL-3.0-or-later), no Google Play
-  Services, no trackers. Builds are reproducible: anyone can check that the
+- **Open and verifiable.** Free software (GPL-3.0-or-later), no trackers;
+  the F-Droid build has no Google Play Services at all. Builds are reproducible: anyone can check that the
   app matches this source code.
 
 ## What you need
@@ -63,12 +63,39 @@ locked for a while) needs a tap and your fingerprint first.
   like a Pixel 6 or newer).
 - A Linux or macOS laptop with Bluetooth. (Windows is planned.)
 
+## Install
+
+Everything is on the **[releases page](https://github.com/raffysommy/nutus/releases/latest)**.
+
+**Phone** (pick one; both keep your keys if you switch later):
+
+- `nutus.apk`: no Google code; also coming to F-Droid. To reach the phone
+  away from Bluetooth it uses a UnifiedPush app such as ntfy.
+- `nutus-gms.apk`: the same app plus Firebase, so away-from-Bluetooth
+  works without installing anything else.
+
+**Laptop:**
+
+| System | File | Install |
+| --- | --- | --- |
+| Debian, Ubuntu | `nutus_<version>-1_amd64.deb` | `sudo apt install ./nutus_*_amd64.deb` |
+| Fedora, RHEL, openSUSE | `nutus-<version>-1.x86_64.rpm` | `sudo dnf install ./nutus-*.x86_64.rpm` |
+| Other Linux (x86_64) | `nutus-<version>-x86_64-linux.tar.gz` | see `INSTALL.txt` inside |
+| macOS (Apple silicon) | `nutus-<version>-aarch64-macos.tar.gz` | see `INSTALL.txt` inside |
+
+On Linux, start the daemon with `systemctl --user enable --now nutus`.
+
+**Browser** (optional, for two-factor codes): `nutus-extension.zip`; see
+[two-factor codes in the browser](docs/totp-autofill.md).
+
+`SHA256SUMS` lists the checksums, and every file can be rebuilt from source
+to check it ([reproducible builds](docs/reproducible-builds.md)).
+
 ## Getting started
 
-Releases are coming soon. Until then, see the
-**[user guide](docs/user-guide.md)**: it walks through installing,
-pairing the phone, and setting up SSH, Git signing and two-factor codes in
-about 15 minutes.
+The **[user guide](docs/user-guide.md)** walks through installing, pairing
+the phone, and setting up SSH, Git signing and two-factor codes in about 15
+minutes.
 
 More guides: [two-factor codes in the browser](docs/totp-autofill.md) ·
 [moving SSH keys to the phone](docs/ssh-import.md) ·
@@ -84,7 +111,6 @@ Jetpack Compose), plus an MV3 browser extension.
 - [Design and threat model](docs/DESIGN.md)
 - [Wire protocol and test vectors](protocol/)
 - [Reproducible builds](docs/reproducible-builds.md)
-- [Releasing](docs/releasing.md)
 
 ```sh
 cargo test --workspace --all-features

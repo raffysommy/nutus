@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# systemd user unit, installed by the .deb and .rpm packages (or by hand from
+# the .tar.gz). Each user turns it on for their own session:
+#   systemctl --user enable --now nutus
+[Unit]
+Description=nutus: keys on your phone (SSH agent, Git signing, TOTP)
+Documentation=https://github.com/raffysommy/nutus/blob/main/docs/user-guide.md
+After=bluetooth.target
+
+[Service]
+# A bare name: systemd (239+) finds it in /usr/local/bin or /usr/bin.
+ExecStart=nutus daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -37,6 +37,23 @@ Open nutus. The **Home** tab shows a short checklist:
 
 ## 2. Install nutus on the laptop
 
+From the project's GitHub releases:
+
+- **Debian, Ubuntu:** `sudo apt install ./nutus_<version>-1_amd64.deb`
+- **Fedora, RHEL, openSUSE:** `sudo dnf install ./nutus-<version>-1.x86_64.rpm`
+- **Other Linux (x86_64, glibc 2.28 or later):** unpack
+  `nutus-<version>-x86_64-linux.tar.gz` and follow its `INSTALL.txt`.
+- **macOS (Apple silicon):** unpack `nutus-<version>-aarch64-macos.tar.gz`
+  and follow its `INSTALL.txt`.
+
+Then turn the daemon on (Linux packages):
+
+```sh
+systemctl --user enable --now nutus
+```
+
+Or build it from source:
+
 ```sh
 git clone https://github.com/raffysommy/nutus.git
 cd nutus

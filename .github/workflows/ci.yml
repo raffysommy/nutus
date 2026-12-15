@@ -99,14 +99,23 @@ jobs:
           cargo install --locked cargo-ndk@4.1.2
       - name: Dependencies
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - name: Zig and packaging tools (pinned)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet ziglang==0.15.2
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+          cargo install --locked cargo-zigbuild@0.25.0 cargo-deb@3.8.0 cargo-generate-rpm@0.21.1
       - name: Build twice
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
         run: |
-          (cd first && scripts/reproducible-build.sh "$RUNNER_TEMP/out1")
-          (cd elsewhere/second && scripts/reproducible-build.sh "$RUNNER_TEMP/out2")
+          (cd first && scripts/reproducible-build.sh "$RUNNER_TEMP/out1" && scripts/package.sh "$RUNNER_TEMP/out1")
+          (cd elsewhere/second && scripts/reproducible-build.sh "$RUNNER_TEMP/out2" && scripts/package.sh "$RUNNER_TEMP/out2")
       - name: Compare
-        run: diff "$RUNNER_TEMP/out1/SHA256SUMS" "$RUNNER_TEMP/out2/SHA256SUMS"
+        run: |
+          diff "$RUNNER_TEMP/out1/SHA256SUMS" "$RUNNER_TEMP/out2/SHA256SUMS"
+          for d in out1 out2; do (cd "$RUNNER_TEMP/$d" && sha256sum -- *.deb *.rpm *.tar.gz > PACKAGES); done
+          diff "$RUNNER_TEMP/out1/PACKAGES" "$RUNNER_TEMP/out2/PACKAGES" && cat "$RUNNER_TEMP/out1/PACKAGES"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
