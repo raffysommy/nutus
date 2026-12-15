@@ -25,8 +25,10 @@ installed app, forever. Whoever has the key can ship an update to every
 user, and a lost key means users must uninstall (and lose their keys) to
 move on. So:
 
-- The key exists in two places only: the GitHub environment `release` and a
-  1Password item (the backup).
+- The key exists in two places only: the GitHub environment `release`
+  (secrets cannot be read back) and the maintainer's copy in `.secrets/`
+  of their checkout (ignored by git, mode 600), which is the backup: keep
+  another copy offline, since losing both means no more updates.
 - Only the `sign` job of the release workflow can read it. That job checks
   out no code, runs no third-party action, and starts only after a required
   reviewer approves it in the `release` environment.
@@ -36,31 +38,30 @@ move on. So:
 
 ### One-time setup
 
-1. Create the key on a trusted machine (keytool comes with the JDK). Pick a
-   long random password and store it in 1Password first.
+1. Create the key on a trusted machine (keytool comes with the JDK), with a
+   random password kept in a file next to it:
 
    ```sh
-   keytool -genkeypair -keystore nutus-release.jks -alias nutus \
-     -keyalg RSA -keysize 4096 -validity 18250 -dname "CN=nutus"
+   mkdir -m 700 -p .secrets && cd .secrets && umask 077
+   openssl rand -base64 33 | tr -d '\n' > nutus-release.password
+   keytool -genkeypair -keystore nutus-release.jks -storetype PKCS12 -alias nutus \
+     -keyalg RSA -keysize 4096 -validity 18250 -dname "CN=nutus" \
+     -storepass:file nutus-release.password
    ```
 
    With a PKCS12 keystore (the default) the key password is the keystore
    password.
 
-2. Attach `nutus-release.jks` to the 1Password item.
-
-3. Put it in the environment's secrets (`gh` reads the values from stdin, so
+2. Put it in the environment's secrets (`gh` reads the values from stdin, so
    they stay out of the shell history):
 
    ```sh
    base64 -w0 nutus-release.jks | gh secret set RELEASE_KEYSTORE_B64 --env release
-   gh secret set RELEASE_KEYSTORE_PASSWORD --env release   # paste the password
+   gh secret set RELEASE_KEYSTORE_PASSWORD --env release < nutus-release.password
    printf nutus | gh secret set RELEASE_KEY_ALIAS --env release
    ```
 
-4. Delete the local copy (`shred -u nutus-release.jks`); 1Password keeps it.
-
-5. Record the certificate's SHA-256 in `packaging/fdroid/dev.nutus.app.yml`
+3. Record the certificate's SHA-256 in `packaging/fdroid/dev.nutus.app.yml`
    (`AllowedAPKSigningKeys`, lowercase, no colons). It is public; the
    first release's `sign` log prints it too.
 

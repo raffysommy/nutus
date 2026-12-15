@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build recipe for fdroiddata (metadata/dev.nutus.app.yml), a draft: check
-# it with `fdroid build -v dev.nutus.app` before submitting, and fill in
-# AllowedAPKSigningKeys with the release key. Store texts and the icon come
+# it with `fdroid build -v dev.nutus.app` before submitting.
+# AllowedAPKSigningKeys is the release certificate (docs/releasing.md). Store texts and the icon come
 # from fastlane/metadata/android in this repository.
 Categories:
   - Security
@@ -44,7 +44,7 @@ Builds:
       - export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
     ndk: 30.0.16248370
 
-AllowedAPKSigningKeys: TODO-release-signing-certificate-sha256
+AllowedAPKSigningKeys: 6712002f867db2e6999b8c883ff29b7e1d8272f7c2abcf20282e088cc2a9a8a0
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
