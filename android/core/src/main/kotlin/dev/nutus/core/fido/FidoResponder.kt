@@ -5,6 +5,7 @@ import dev.nutus.core.FidoKeyAgreement
 import dev.nutus.core.fidoAssertionAuthData
 import dev.nutus.core.fidoAssertionResponse
 import dev.nutus.core.fidoGetInfo
+import dev.nutus.core.fidoMakeCredentialAuthData
 import dev.nutus.core.fidoMakeCredentialResponse
 import dev.nutus.core.fidoParse
 import dev.nutus.core.link.PairedLaptop
@@ -186,7 +187,9 @@ class FidoResponder(
             try {
                 val replaces = if (m.rk) mine.firstOrNull { it.discoverable && it.userId.contentEquals(m.user.id) } else null
                 val c = vault.create(m.rpId, m.user, m.rk, replaces)
-                ctap(fidoMakeCredentialResponse(m.rpId, c.id, c.spki, true, m.hmacSecret))
+                val authData = fidoMakeCredentialAuthData(m.rpId, c.id, c.spki, true, m.hmacSecret)
+                // Self attestation: the new key signs its own registration.
+                ctap(fidoMakeCredentialResponse(authData, vault.sign(c, authData + m.clientDataHash)))
                 record(FidoEvent(now(), laptop.name, m.rpId, "register", "approved"))
             } catch (e: Exception) {
                 ctap(status(OTHER))

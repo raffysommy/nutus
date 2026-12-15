@@ -1080,22 +1080,29 @@ pub fn fido_get_info() -> Vec<u8> {
     nutus_core::fido::get_info()
 }
 
-/// The makeCredential response for a new credential, `none` attestation.
+/// Authenticator data of a new credential; it signs this followed by the
+/// client data hash for the self attestation.
 #[uniffi::export]
-pub fn fido_make_credential_response(
+pub fn fido_make_credential_auth_data(
     rp_id: String,
     credential_id: Vec<u8>,
     spki: Vec<u8>,
     uv: bool,
     hmac_secret: bool,
 ) -> Result<Vec<u8>, NutusError> {
-    Ok(nutus_core::fido::make_credential_response(
+    Ok(nutus_core::fido::make_credential_auth_data(
         &rp_id,
         &credential_id,
         &spki,
         uv,
         hmac_secret,
     )?)
+}
+
+/// The makeCredential response, `packed` self attestation.
+#[uniffi::export]
+pub fn fido_make_credential_response(auth_data: Vec<u8>, signature: Vec<u8>) -> Vec<u8> {
+    nutus_core::fido::make_credential_response(&auth_data, &signature)
 }
 
 /// Authenticator data of an assertion; the credential signs it followed by

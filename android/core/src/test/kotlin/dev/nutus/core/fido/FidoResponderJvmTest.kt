@@ -154,13 +154,16 @@ class FidoResponderJvmTest {
     fun registersAndSignsIn() {
         val r = Rig(true)
         val made = response(send(r, makeCredential()))
-        assertEquals("none", made[1L])
+        assertEquals("packed", made[1L])
         val authData = made[2L] as ByteArray
+        val attStmt = made[3L] as Map<*, *>
+        assertEquals(-7L, attStmt["alg"])
         val rpHash = MessageDigest.getInstance("SHA-256").digest("webauthn.io".toByteArray())
         assertArrayEquals(rpHash, authData.copyOfRange(0, 32))
         assertEquals(0x45, authData[32].toInt() and 0xff) // UP | UV | AT
         val cred = r.vault.creds.single()
         assertArrayEquals(cred.id, authData.copyOfRange(55, 71))
+        assertTrue("self attestation", verifies(cred.spki, authData, attStmt["sig"] as ByteArray))
         assertEquals(FidoView.Kind.REGISTER, r.asked.single().kind)
         assertEquals(listOf("alice"), r.asked.single().accounts)
 

@@ -10,8 +10,8 @@
 //! What is supported: CTAP 2.0 `authenticatorMakeCredential`,
 //! `authenticatorGetAssertion`, `authenticatorGetNextAssertion`,
 //! `authenticatorGetInfo`, and `authenticatorClientPIN` `getKeyAgreement`
-//! (PIN protocol 1) for the `hmac-secret` extension. ES256 only, `none`
-//! attestation, signature counter 0. No PIN: user verification is built in
+//! (PIN protocol 1) for the `hmac-secret` extension. ES256 only, `packed`
+//! self attestation, signature counter 0. No PIN: user verification is built in
 //! (biometric or a recent unlock on the phone).
 
 use ciborium::Value;
@@ -547,9 +547,10 @@ fn auth_data(
     d
 }
 
-/// The `authenticatorMakeCredential` response for a new credential with
-/// `none` attestation (status byte included).
-pub fn make_credential_response(
+/// The authenticator data of a new credential. The credential signs it
+/// followed by the client data hash for its self attestation
+/// ([`make_credential_response`]).
+pub fn make_credential_auth_data(
     rp_id: &str,
     credential_id: &[u8],
     spki: &[u8],
@@ -571,12 +572,27 @@ pub fn make_credential_response(
         f |= flags::ED;
         value_to_bytes(&cmap(vec![(text(HMAC_SECRET), Value::Bool(true))]))
     });
-    let data = auth_data(rp_id, f, Some(&attested), ext.as_deref());
-    Ok(ok_response(&cmap(vec![
-        (int(1), text("none")),
-        (int(2), Value::Bytes(data)),
-        (int(3), cmap(vec![])),
-    ])))
+    Ok(auth_data(rp_id, f, Some(&attested), ext.as_deref()))
+}
+
+/// The `authenticatorMakeCredential` response (status byte included) with
+/// `packed` self attestation: `signature` is the new credential's ES256
+/// signature (DER) over the authenticator data followed by the client data
+/// hash. (OpenSSH refuses `none`; a software authenticator has no vendor
+/// certificate to offer.)
+#[must_use]
+pub fn make_credential_response(auth_data: &[u8], signature: &[u8]) -> Vec<u8> {
+    ok_response(&cmap(vec![
+        (int(1), text("packed")),
+        (int(2), Value::Bytes(auth_data.to_vec())),
+        (
+            int(3),
+            cmap(vec![
+                (text("alg"), int(ES256)),
+                (text("sig"), Value::Bytes(signature.to_vec())),
+            ]),
+        ),
+    ]))
 }
 
 /// The authenticator data of an assertion; the credential signs it followed
@@ -881,13 +897,19 @@ mod tests {
         let sk = p256::SecretKey::from_slice(&[0x42; 32]).unwrap();
         use p256::pkcs8::EncodePublicKey;
         let spki = sk.public_key().to_public_key_der().unwrap();
-        let r =
-            make_credential_response("webauthn.io", &[9; 16], spki.as_bytes(), true, true).unwrap();
+        let ad = make_credential_auth_data("webauthn.io", &[9; 16], spki.as_bytes(), true, true)
+            .unwrap();
+        let r = make_credential_response(&ad, &[0x30, 0]);
         assert_eq!(r[0], status::OK);
         let v: Value = ciborium::from_reader(&r[1..]).unwrap();
         let m = v.as_map().unwrap();
-        assert_eq!(m[0].1, text("none"));
-        let ad = m[1].1.as_bytes().unwrap();
+        assert_eq!(m[0].1, text("packed"));
+        assert_eq!(m[1].1.as_bytes().unwrap(), &ad);
+        let st = m[2].1.as_map().unwrap();
+        assert_eq!(
+            (st[0].0.clone(), st[0].1.clone()),
+            (text("alg"), int(ES256))
+        );
         assert_eq!(&ad[..32], &rp_id_hash("webauthn.io"));
         assert_eq!(ad[32], flags::UP | flags::UV | flags::AT | flags::ED);
         assert_eq!(&ad[33..37], &[0, 0, 0, 0]);
