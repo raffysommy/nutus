@@ -9,45 +9,64 @@ defence in depth.
 
 ## Where messages go
 
-- **Requests (laptop → phone)** go to the phone's UnifiedPush endpoint for
-  this pairing. A UnifiedPush distributor (the ntfy app) chooses its own
-  topic, so the phone reports the endpoint to the laptop: `hello-ack` key 3,
-  in every BLE session while it has one. The laptop keeps the last endpoint
-  per pairing. The endpoint must be an `https` URL (`http` only for a
-  loopback host, for tests).
-- **Responses (phone → laptop)** go to the pairing's `resp` topic on the
-  ntfy server from the pairing QR code (`pairing-qr` key 5):
+Both directions use topics on the ntfy server from the pairing QR code
+(`pairing-qr` key 5), named from the pairing key:
 
-  ```
-  resp topic = first 32 characters of
-               base32(HMAC-SHA256(pairing key, "nutus/1/ntfy-resp"))
-  ```
+```
+req topic  = first 32 characters of
+             base32(HMAC-SHA256(pairing key, "nutus/1/ntfy-req"))
+resp topic = first 32 characters of
+             base32(HMAC-SHA256(pairing key, "nutus/1/ntfy-resp"))
+```
 
-  base32 is RFC 4648 with the lowercase alphabet `a`–`z`, `2`–`7` and no
-  padding. The pairing key is the 32-byte key from `pair-resp`. The name is
-  not secret; it only keeps pairings apart.
+base32 is RFC 4648 with the lowercase alphabet `a`–`z`, `2`–`7` and no
+padding. The pairing key is the 32-byte key from `pair-resp`. The names are
+not secret; they only keep pairings apart.
 
-An earlier draft also derived a `req` topic. A distributor picks its own
-topic, so the endpoint replaces it.
+- **Requests (laptop → phone)** take two steps:
+  1. The laptop publishes the frame to the `req` topic.
+  2. It then sends a **wake** to the phone's push address for this pairing.
+     The wake carries no data: the phone treats any push message on that
+     pairing's registration as a wake and ignores its content. The laptop
+     sends the 4 ASCII bytes `wake`.
+
+  On a wake, the phone reads the `req` topic (below) and answers every
+  request it has not answered yet. The replay cache (below) makes reading
+  the same request twice harmless.
+- **Responses (phone → laptop)** go to the `resp` topic.
+
+The push address is a UnifiedPush endpoint, which the phone reports to the
+laptop in `hello-ack` key 3, in every BLE session while it has one. The
+laptop keeps the last one per pairing. It must be an `https` URL (`http`
+only for a loopback host, for tests).
+
+Before protocol version 1 was released, requests were posted whole to the
+push address. That limited them to 4096 bytes (the UnifiedPush message
+limit), which an SSH request with RSA-4096 keys through a forwarded agent
+exceeds; the wake has no such limit.
 
 ## Encoding on the wire
 
-- **Request:** HTTP `POST` of the raw frame bytes (`0x06 ‖ ML-KEM ciphertext
-  ‖ Noise message`) to the endpoint, at most 4096 bytes (the UnifiedPush
-  message limit). The distributor hands the same bytes to the app.
-- **Response:** HTTP `POST` to `<server>/<resp topic>` whose body is the
-  frame in base64 (RFC 4648 §4, padded). Bodies over the server's message
-  limit (4096 on ntfy.sh) become an attachment; the laptop reads the frame
-  from the attachment then.
-- **Subscription:** the laptop reads `GET <server>/<resp topic>/json` with
-  `since=` a few seconds before its request, so a response published before
-  the stream opens is still delivered from the server's cache.
+- **Publishing** a frame (request or response): HTTP `POST` to
+  `<server>/<topic>` whose body is the frame in base64 (RFC 4648 §4,
+  padded), at most 64 KiB of base64. Bodies over the server's message limit
+  (4096 on ntfy.sh) become an attachment.
+- **Wake:** HTTP `POST` of the body `wake` to the push address.
+- **Reading** a topic: `GET <server>/<topic>/json` with `since=` a few
+  seconds before the request (the laptop, streaming, for responses) or the
+  start of the freshness window (the phone, with `poll=1`, for requests), so
+  messages published before the read are still delivered from the server's
+  cache. Each line is a JSON object; only lines with `"event": "message"`
+  count. The frame is the base64 in `message`, or, when the line has an
+  `attachment`, the base64 body at `attachment.url`. An attachment URL must
+  start with `<server>/` (same scheme, host and port as the server):
+  anything else is ignored, so the server cannot send the reader elsewhere.
+  Bodies over 64 KiB are ignored.
 
 ## Checks
 
-The receiver of a `oneway` frame (`noise.md`) knows the sender: the phone
-from the endpoint's UnifiedPush instance (one per pairing), the laptop from
-the topic. Then, on the decoded envelope:
+The receiver of a `oneway` frame (`noise.md`) knows the sender from the
+topic it read the frame from: each topic belongs to one pairing. Then, on the decoded envelope:
 
 1. `ts` within ±120 s of the receiver's clock, else `stale`.
 2. The phone: `id` not seen in the past 240 s (twice the window), else

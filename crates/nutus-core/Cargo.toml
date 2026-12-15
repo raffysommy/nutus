@@ -11,7 +11,7 @@ publish.workspace = true
 default = []
 # Deterministic constructors (fixed ephemerals, fixed KEM randomness) and the
 # vector runner. Never enabled in release builds of the app or the daemon.
-test-vectors = ["dep:serde_json", "openpgp-secret"]
+test-vectors = ["openpgp-secret"]
 # Reading `gpg --export-secret-keys` (`nutus gpg import`), laptop only.
 openpgp-secret = ["dep:aes"]
 # UniFFI derives on the public message types, for nutus-ffi.
@@ -26,7 +26,8 @@ hkdf.workspace = true
 hmac.workspace = true
 libcrux-ml-kem.workspace = true
 serde.workspace = true
-serde_json = { workspace = true, optional = true }
+# Reading ntfy's JSON stream (laptop and phone).
+serde_json.workspace = true
 sha1.workspace = true
 # `gpg --export-secret-keys` (laptop only).
 aes = { workspace = true, optional = true }
@@ -45,7 +46,6 @@ uniffi = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 sha1.workspace = true
 
 [[test]]

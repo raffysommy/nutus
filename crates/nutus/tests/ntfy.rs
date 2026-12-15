@@ -20,6 +20,7 @@ use nutus::store::Pairing;
 use nutus::transport::{Transport, TransportError, loopback};
 use nutus_core::hybrid::{PeerKeys, StaticIdentity};
 use nutus_core::msg::{Message, TotpRequest, TotpResponse};
+use nutus_core::ntfy::NtfyItem;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -27,15 +28,23 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 /// A message on a topic: (unix time, body text).
 type Topic = Vec<(u64, String)>;
 
-/// Just enough of ntfy: `POST /up/<name>` hands the body to the phone (the
-/// UnifiedPush path), `POST /<topic>` stores a message, `GET
-/// /<topic>/json?since=` streams messages as JSON lines.
+/// Just enough of ntfy: `POST /<topic>` stores a message (bodies over 4096
+/// bytes become attachments, as on ntfy.sh), `GET /<topic>/json?since=`
+/// streams messages as JSON lines, `GET /file/<n>` serves an attachment,
+/// and `POST /up/<name>` is a wake: the phone reads the `req` topic and
+/// answers each request on `resp`.
 struct FakeNtfy {
     url: String,
     topics: Arc<Mutex<std::collections::HashMap<String, Topic>>>,
     published: broadcast::Sender<(String, u64, String)>,
-    /// Request frames the phone received, in order.
+    /// Wake bodies the phone received, in order.
     pushed: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// Request frames the phone read from `req`, in order.
+    requests: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// Attachment bodies, by number.
+    files: Arc<Mutex<Vec<String>>>,
+    /// The pairing's `req` topic, where the laptop publishes requests.
+    req_topic: Mutex<Option<String>>,
     /// The pairing's `resp` topic, where the phone answers.
     resp_topic: Mutex<Option<String>>,
 }
@@ -50,6 +59,9 @@ impl FakeNtfy {
             topics: Arc::default(),
             published,
             pushed: Arc::default(),
+            requests: Arc::default(),
+            files: Arc::default(),
+            req_topic: Mutex::new(None),
             resp_topic: Mutex::new(None),
         });
         let cache = Arc::new(Mutex::new(nutus_core::ntfy::ReplayCache::new()));
@@ -74,6 +86,23 @@ impl FakeNtfy {
             .or_default()
             .push((t, text.clone()));
         let _ = self.published.send((topic.to_owned(), t, text));
+    }
+
+    /// One line of the JSON stream, as ntfy.sh writes it: bodies over 4096
+    /// bytes become attachments.
+    fn json_line(&self, t: u64, m: &str) -> String {
+        let v = if m.len() > 4096 {
+            let mut f = self.files.lock().unwrap();
+            f.push(m.to_owned());
+            serde_json::json!({
+                "event": "message", "time": t,
+                "message": "You received a file: attachment.txt",
+                "attachment": {"name": "attachment.txt", "url": format!("{}/file/{}", self.url, f.len() - 1)},
+            })
+        } else {
+            serde_json::json!({"event": "message", "time": t, "message": m})
+        };
+        format!("{v}\n")
     }
 
     async fn handle(
@@ -108,15 +137,57 @@ impl FakeNtfy {
         let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
         if method == "POST" && target.starts_with("/up/") {
             self.pushed.lock().unwrap().push(body.clone());
-            let resp = {
-                let mut c = cache.lock().unwrap();
-                phone.ntfy_answer(laptop, &body, &mut c, &mut Served::default())
-            };
-            if let Some(frame) = resp {
-                let topic = self.resp_topic.lock().unwrap().clone().unwrap();
-                self.publish(&topic, Base64::encode_string(&frame));
+            // The phone polls `req` for the freshness window and answers
+            // what it has not answered yet (the replay cache drops repeats).
+            let req = self.req_topic.lock().unwrap().clone().unwrap();
+            let since = nutus::channel::now().saturating_sub(nutus_core::ntfy::FRESH_SECS);
+            let pending: Vec<(u64, String)> = self
+                .topics
+                .lock()
+                .unwrap()
+                .get(&req)
+                .map(|t| t.iter().filter(|(t, _)| *t >= since).cloned().collect())
+                .unwrap_or_default();
+            for (t, text) in pending {
+                // What the phone does with each line of `GET /<req>/json?poll=1`.
+                let frame = match nutus_core::ntfy::parse_line(&self.json_line(t, &text), &self.url)
+                {
+                    Some(NtfyItem::Frame { frame }) => frame,
+                    Some(NtfyItem::Attachment { url }) => {
+                        let n: usize = url.rsplit('/').next().unwrap().parse().unwrap();
+                        let body = self.files.lock().unwrap()[n].clone();
+                        let Some(f) = nutus_core::ntfy::decode_body(body.as_bytes()) else {
+                            continue;
+                        };
+                        f
+                    }
+                    None => continue,
+                };
+                {
+                    let mut seen = self.requests.lock().unwrap();
+                    if !seen.contains(&frame) {
+                        seen.push(frame.clone());
+                    }
+                }
+                let resp = {
+                    let mut c = cache.lock().unwrap();
+                    phone.ntfy_answer(laptop, &frame, &mut c, &mut Served::default())
+                };
+                if let Some(frame) = resp {
+                    let topic = self.resp_topic.lock().unwrap().clone().unwrap();
+                    self.publish(&topic, Base64::encode_string(&frame));
+                }
             }
             s.write_all(ok).await.unwrap();
+        } else if method == "GET" && target.starts_with("/file/") {
+            let n: usize = target.trim_start_matches("/file/").parse().unwrap();
+            let file = self.files.lock().unwrap()[n].clone();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                file.len()
+            );
+            s.write_all(head.as_bytes()).await.unwrap();
+            s.write_all(file.as_bytes()).await.unwrap();
         } else if method == "POST" {
             self.publish(
                 target.trim_start_matches('/'),
@@ -134,12 +205,7 @@ impl FakeNtfy {
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n")
                 .await
                 .unwrap();
-            let line = |t: u64, m: &str| {
-                format!(
-                    "{}\n",
-                    serde_json::json!({"event": "message", "time": t, "message": m})
-                )
-            };
+            let line = |t: u64, m: &str| self.json_line(t, m);
             let old: Topic = self
                 .topics
                 .lock()
@@ -184,6 +250,8 @@ async fn rig() -> Rig {
     let ntfy = FakeNtfy::start(phone.clone(), laptop.peer_keys()).await;
     let topic = nutus_core::ntfy::resp_topic(&paired.secrets.pairing_key).unwrap();
     *ntfy.resp_topic.lock().unwrap() = Some(topic);
+    let topic = nutus_core::ntfy::req_topic(&paired.secrets.pairing_key).unwrap();
+    *ntfy.req_topic.lock().unwrap() = Some(topic);
     let pairing = Pairing {
         ntfy: ntfy.url.clone(),
         push_endpoint: Some(format!("{}/up/phone1", ntfy.url)),
@@ -235,15 +303,16 @@ async fn request_and_response_over_ntfy() {
         }
         other => panic!("{other:?}"),
     }
-    // Every request frame fits the UnifiedPush limit.
+    // Pushes are content-free wakes; the requests went through `req`.
     assert!(
         r.ntfy
             .pushed
             .lock()
             .unwrap()
             .iter()
-            .all(|f| f.len() <= 4096)
+            .all(|w| w == nutus_core::ntfy::WAKE)
     );
+    assert_eq!(r.ntfy.requests.lock().unwrap().len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -267,7 +336,7 @@ async fn junk_and_replays_are_ignored() {
     assert_eq!(pong, Ok(Message::Pong));
 
     // The relay replays the request: the phone answers it once only.
-    let frame = r.ntfy.pushed.lock().unwrap()[0].clone();
+    let frame = r.ntfy.requests.lock().unwrap()[0].clone();
     let mut cache = nutus_core::ntfy::ReplayCache::new();
     let laptop = r.laptop.peer_keys();
     let mut s = Served::default();
@@ -447,51 +516,47 @@ async fn endpoint_from_hello_ack_is_recorded() {
     d.abort();
 }
 
-#[test]
-fn a_forwarded_ssh_login_fits_one_push_message() {
+/// An SSH login with RSA-4096 keys through four forwarded hops is about
+/// 6 KB: over the old 4096-byte push limit. It travels through `req` as an
+/// attachment and is answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_forwarded_rsa_login_goes_through() {
     use nutus_core::msg::{
-        ContextField, Envelope, PROTOCOL_VERSION, PayloadKind, Purpose, SessionBind, SignPayload,
-        SignRequest, encode_envelope,
+        ContextField, PayloadKind, Purpose, SessionBind, SignPayload, SignRequest,
     };
-    let laptop = StaticIdentity::generate().unwrap();
-    let phone = StaticIdentity::generate().unwrap();
-    // Ed25519 host keys (51-byte blobs) and signatures (83 bytes), two hops,
-    // and the userauth data of an RSA user key (the largest kind).
+    let r = rig().await;
+    // RSA-4096 host keys (535-byte blobs) and signatures (532 bytes).
     let bind = |b: u8| SessionBind {
-        host_key: vec![b; 51],
+        host_key: vec![b; 535],
         session_id: vec![b; 64],
-        signature: vec![b; 83],
-        forwarded: b == 2,
+        signature: vec![b; 532],
+        forwarded: b > 1,
     };
-    let env = Envelope {
-        v: PROTOCOL_VERSION,
-        id: vec![1; 16],
-        ts: 1_800_000_000,
-        msg: Message::SignRequest(SignRequest {
-            key_id: vec![2; 16],
-            purpose: Purpose::SshAuth,
-            payload: SignPayload {
-                kind: PayloadKind::Ssh,
-                data: vec![3; 64 + 1 + 4 + 32 + 4 + 14 + 4 + 50 + 1 + 4 + 12 + 4 + 535 + 4 + 51],
-                hash_alg: None,
-            },
-            flags: 4,
-            session_binds: vec![bind(1), bind(2)],
-            reported: vec![ContextField {
-                name: "client".into(),
-                value: "ssh -A user@build-host.example.org (pid 123456)".into(),
-            }],
-        }),
-    };
-    let frame = nutus_core::hybrid::oneway::seal(
-        &laptop,
-        &phone.peer_keys(),
-        &encode_envelope(&env).unwrap(),
-    )
-    .unwrap();
-    assert!(
-        frame.len() <= nutus_core::ntfy::MAX_REQUEST_LEN,
-        "{}",
-        frame.len()
+    let msg = Message::SignRequest(SignRequest {
+        key_id: vec![2; 16],
+        purpose: Purpose::SshAuth,
+        payload: SignPayload {
+            kind: PayloadKind::Ssh,
+            data: vec![3; 64 + 1 + 4 + 32 + 4 + 14 + 4 + 50 + 1 + 4 + 12 + 4 + 535 + 4 + 51],
+            hash_alg: None,
+        },
+        flags: 4,
+        session_binds: (1..=4).map(bind).collect(),
+        reported: vec![ContextField {
+            name: "client".into(),
+            value: "ssh -A user@build-host.example.org (pid 123456)".into(),
+        }],
+    });
+    let client = ntfy::Client::new().unwrap();
+    let resp = ntfy::request(&client, &r.laptop, &r.target, msg, Duration::from_secs(10)).await;
+    assert!(matches!(resp, Ok(Message::SignResponse(_))), "{resp:?}");
+    let requests = r.ntfy.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].len() > 4096, "{}", requests[0].len());
+    // It went as an attachment, and the push was only a wake.
+    assert_eq!(r.ntfy.files.lock().unwrap().len(), 1);
+    assert_eq!(
+        r.ntfy.pushed.lock().unwrap().as_slice(),
+        [nutus_core::ntfy::WAKE.to_vec()]
     );
 }

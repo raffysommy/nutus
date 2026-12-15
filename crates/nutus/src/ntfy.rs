@@ -11,7 +11,7 @@ use base64ct::{Base64, Encoding};
 use futures::StreamExt;
 use nutus_core::hybrid::{StaticIdentity, oneway};
 use nutus_core::msg::{Message, decode_envelope, encode_envelope};
-use nutus_core::ntfy::{self as rules, MAX_REQUEST_LEN};
+use nutus_core::ntfy::{self as rules, MAX_BODY_LEN, MAX_FRAME_LEN, NtfyItem};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -77,17 +77,15 @@ impl Client {
         Ok(Self { http })
     }
 
-    /// Posts a request frame to the phone's UnifiedPush endpoint.
-    pub async fn post_request(&self, endpoint: &str, frame: Vec<u8>) -> Result<(), NtfyError> {
-        if frame.len() > MAX_REQUEST_LEN {
-            return Err(NtfyError::TooLarge(frame.len()));
-        }
+    /// Wakes the phone: posts [`rules::WAKE`] to its push address. The
+    /// request itself waits on the `req` topic.
+    pub async fn wake(&self, endpoint: &str) -> Result<(), NtfyError> {
         rules::check_endpoint(endpoint).map_err(|e| NtfyError::Http(e.to_string()))?;
         let r = self
             .http
             .post(endpoint)
             .header("Content-Type", "application/octet-stream")
-            .body(frame)
+            .body(rules::WAKE)
             .timeout(Duration::from_secs(15))
             .send()
             .await
@@ -95,14 +93,12 @@ impl Client {
         status(r).map(drop)
     }
 
-    /// Posts a response frame to `topic` on `server`, base64-encoded (what
-    /// the phone does; used by tests).
-    pub async fn post_response(
-        &self,
-        server: &str,
-        topic: &str,
-        frame: &[u8],
-    ) -> Result<(), NtfyError> {
+    /// Publishes a frame to `topic` on `server`, base64-encoded (requests
+    /// to `req`; the phone does the same with responses to `resp`).
+    pub async fn publish(&self, server: &str, topic: &str, frame: &[u8]) -> Result<(), NtfyError> {
+        if frame.len() > MAX_FRAME_LEN {
+            return Err(NtfyError::TooLarge(frame.len()));
+        }
         let r = self
             .http
             .post(format!("{}/{topic}", server.trim_end_matches('/')))
@@ -115,7 +111,8 @@ impl Client {
     }
 
     /// Frames published to `topic` on `server` since `since` (unix time),
-    /// as a stream; attachments (bodies over the message limit) are fetched.
+    /// as a stream; attachments (bodies over the message limit) are fetched
+    /// from the same server only.
     pub async fn subscribe(
         &self,
         server: &str,
@@ -129,6 +126,7 @@ impl Client {
         let r = status(self.http.get(url).send().await.map_err(http)?)?;
         let (tx, rx) = mpsc::channel(8);
         let this = self.clone();
+        let server = server.to_owned();
         tokio::spawn(async move {
             let mut body = r.bytes_stream();
             let mut buf = Vec::new();
@@ -137,13 +135,13 @@ impl Client {
                 buf.extend_from_slice(&chunk);
                 while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
                     let line: Vec<u8> = buf.drain(..=nl).collect();
-                    if let Some(frame) = this.frame_of(&line).await
+                    if let Some(frame) = this.frame_of(&line, &server).await
                         && tx.send(frame).await.is_err()
                     {
                         return;
                     }
                 }
-                if buf.len() > 64 * 1024 {
+                if buf.len() > MAX_BODY_LEN {
                     return;
                 }
             }
@@ -152,32 +150,21 @@ impl Client {
     }
 
     /// The frame in one line of ntfy's JSON stream, if it holds one.
-    async fn frame_of(&self, line: &[u8]) -> Option<Vec<u8>> {
-        let v: serde_json::Value = serde_json::from_slice(line).ok()?;
-        if v.get("event")?.as_str()? != "message" {
-            return None;
-        }
-        let text = if let Some(url) = v
-            .get("attachment")
-            .and_then(|a| a.get("url"))
-            .and_then(|u| u.as_str())
-        {
-            let r = self
-                .http
-                .get(url)
-                .timeout(Duration::from_secs(15))
-                .send()
-                .await
-                .ok()?;
-            let body = status(r).ok()?.bytes().await.ok()?;
-            if body.len() > 64 * 1024 {
-                return None;
+    async fn frame_of(&self, line: &[u8], server: &str) -> Option<Vec<u8>> {
+        match rules::parse_line(std::str::from_utf8(line).ok()?, server)? {
+            NtfyItem::Frame { frame } => Some(frame),
+            NtfyItem::Attachment { url } => {
+                let r = self
+                    .http
+                    .get(url)
+                    .timeout(Duration::from_secs(15))
+                    .send()
+                    .await
+                    .ok()?;
+                let body = status(r).ok()?.bytes().await.ok()?;
+                rules::decode_body(&body)
             }
-            String::from_utf8(body.to_vec()).ok()?
-        } else {
-            v.get("message")?.as_str()?.to_owned()
-        };
-        Base64::decode_vec(text.trim()).ok()
+        }
     }
 }
 
@@ -198,6 +185,7 @@ pub async fn request(
         )
     })?;
     let phone = target.pairing.peer().map_err(|e| e.to_string())?;
+    let req_topic = rules::req_topic(&target.pairing_key).map_err(|e| e.to_string())?;
     let topic = rules::resp_topic(&target.pairing_key).map_err(|e| e.to_string())?;
     let env = channel::request(msg).map_err(|e| e.to_string())?;
     let frame = oneway::seal(
@@ -211,10 +199,12 @@ pub async fn request(
         .subscribe(&target.pairing.ntfy, &topic, env.ts.saturating_sub(5))
         .await
         .map_err(|e| e.to_string())?;
+    // The request waits on `req`; the wake only tells the phone to look.
     client
-        .post_request(endpoint, frame)
+        .publish(&target.pairing.ntfy, &req_topic, &frame)
         .await
         .map_err(|e| e.to_string())?;
+    client.wake(endpoint).await.map_err(|e| e.to_string())?;
     let deadline = Instant::now() + limit.min(Duration::from_secs(rules::REQUEST_LIMIT_SECS));
     loop {
         let frame = match tokio::time::timeout_at(deadline, frames.recv()).await {

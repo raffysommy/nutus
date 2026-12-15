@@ -1547,12 +1547,22 @@ pub struct NtfyFile {
     /// Requests checked in order against one replay cache.
     pub replay: Vec<ReplayStep>,
     pub endpoints: Vec<EndpointVector>,
+    /// Attachment URLs read from a topic on `server`.
+    pub attachments: Vec<AttachmentVector>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TopicVector {
     pub pairing_key: String,
+    pub req_topic: String,
     pub resp_topic: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttachmentVector {
+    pub server: String,
+    pub url: String,
+    pub ok: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1594,6 +1604,7 @@ pub fn generate_ntfy() -> Result<NtfyFile> {
         .map(|l| {
             let key = fixed_bytes(l, 32);
             Ok(TopicVector {
+                req_topic: ntfy::req_topic(&key).map_err(|e| fail("ntfy", e))?,
                 resp_topic: ntfy::resp_topic(&key).map_err(|e| fail("ntfy", e))?,
                 pairing_key: hex::encode(key),
             })
@@ -1629,14 +1640,37 @@ pub fn generate_ntfy() -> Result<NtfyFile> {
         ok: ntfy::check_endpoint(u).is_ok(),
     })
     .collect();
+    let attachments = [
+        ("https://ntfy.sh", "https://ntfy.sh/file/AbC123.txt"),
+        ("https://ntfy.sh/", "https://ntfy.sh/file/AbC123.txt"),
+        (
+            "https://push.example.org:8443",
+            "https://push.example.org:8443/file/x",
+        ),
+        ("https://ntfy.sh", "https://ntfy.sh.example.org/file/x"),
+        ("https://ntfy.sh", "http://ntfy.sh/file/x"),
+        ("https://ntfy.sh", "https://ntfy.sh:8443/file/x"),
+        ("https://ntfy.sh", "https://example.org/https://ntfy.sh/x"),
+        ("https://ntfy.sh", "https://ntfy.sh/"),
+        ("https://ntfy.sh", "https://ntfy.sh/file/a b"),
+    ]
+    .iter()
+    .map(|(server, url)| AttachmentVector {
+        server: (*server).into(),
+        url: (*url).into(),
+        ok: ntfy::attachment_allowed(url, server),
+    })
+    .collect();
     Ok(NtfyFile {
         format: 1,
-        description: "ntfy transport (protocol/ntfy.md): resp topic names, a sequence of \
-                      requests through one replay cache, endpoint validation."
+        description: "ntfy transport (protocol/ntfy.md): req and resp topic names, a \
+                      sequence of requests through one replay cache, endpoint validation, \
+                      attachment URLs."
             .into(),
         topics,
         replay,
         endpoints,
+        attachments,
     })
 }
 
@@ -1648,11 +1682,15 @@ pub fn check_ntfy_json(json: &str) -> Result<usize> {
     let mut checks = 0;
     for v in &file.topics {
         let key = unhex(n, "pairing_key", &v.pairing_key)?;
+        let t = ntfy::req_topic(&key).map_err(|e| fail(n, e))?;
+        if t != v.req_topic {
+            return Err(fail(n, format!("req topic {t} != {}", v.req_topic)));
+        }
         let t = ntfy::resp_topic(&key).map_err(|e| fail(n, e))?;
         if t != v.resp_topic {
             return Err(fail(n, format!("topic {t} != {}", v.resp_topic)));
         }
-        checks += 1;
+        checks += 2;
     }
     let mut cache = ntfy::ReplayCache::new();
     for (i, v) in file.replay.iter().enumerate() {
@@ -1672,6 +1710,12 @@ pub fn check_ntfy_json(json: &str) -> Result<usize> {
     for v in &file.endpoints {
         if ntfy::check_endpoint(&v.url).is_ok() != v.ok {
             return Err(fail(n, format!("endpoint {}", v.url)));
+        }
+        checks += 1;
+    }
+    for v in &file.attachments {
+        if ntfy::attachment_allowed(&v.url, &v.server) != v.ok {
+            return Err(fail(n, format!("attachment {} on {}", v.url, v.server)));
         }
         checks += 1;
     }
