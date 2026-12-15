@@ -447,7 +447,10 @@ class NutusService : Service() {
             laptops = { keys.laptops },
             send = c::send,
             events = { onEvent(c, it) },
-            requests = requests,
+            requests = RequestHandler { laptop, msg, via, reply ->
+                c.busy()
+                requests.onRequest(laptop, msg, via, reply)
+            },
             now = ::networkTime,
             pushEndpoint = { Push.endpoint(this, it) },
         )
