@@ -60,6 +60,7 @@ protocol/            schema, Noise parameters, vectors
 crates/nutus-core/   protocol, CBOR, hybrid Noise + ML-KEM (shared with Android)
 crates/nutus/        laptop binary (daemon, CLI, gpg shim, native host), transports
 crates/nutus-ffi/    UniFFI bindings for Android
+crates/nutus-pkcs11/ PKCS#11 module (libnutus_pkcs11.so); the only unsafe code
 android/             Gradle project: core (bindings) and app
 extension/           MV3 browser extension
 scripts/             verify-vectors.py (independent vector check)

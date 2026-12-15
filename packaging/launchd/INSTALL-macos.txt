@@ -10,6 +10,8 @@ it in System Settings > Privacy & Security, or remove the quarantine flag:
 Install, and start the daemon now and at every login:
 
   sudo install -m 755 nutus /usr/local/bin/
+  sudo install -d /usr/local/lib/nutus
+  sudo install -m 644 libnutus_pkcs11.dylib /usr/local/lib/nutus/
   cp dev.nutus.daemon.plist ~/Library/LaunchAgents/
   launchctl load ~/Library/LaunchAgents/dev.nutus.daemon.plist
   nutus pair

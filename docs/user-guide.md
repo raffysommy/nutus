@@ -243,6 +243,13 @@ feature: unlocking is your usual password.
   → "Require password after screen saver begins or display is turned off"
   to **Immediately**.
 
+## 10. Certificates and other apps (optional)
+
+Client certificates in Firefox, VPNs and cosign can use a phone key through
+the PKCS#11 module: make a key with purpose **Certificates and other apps**
+in the app, then `nutus pkcs11 add "LABEL" --cert CERT.pem`. Details:
+[pkcs11.md](pkcs11.md).
+
 ## Everyday use
 
 - **Approvals**: when the phone needs you, a full-screen request shows what

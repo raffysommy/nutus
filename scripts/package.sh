@@ -17,7 +17,10 @@ cd "$root"
 
 target=x86_64-unknown-linux-gnu
 bin=target/$target/release/nutus
-cmp "$bin" "$out/nutus-$target" || { echo "build with scripts/reproducible-build.sh first" >&2; exit 1; }
+lib=target/$target/release/libnutus_pkcs11.so
+for pair in "$bin:$out/nutus-$target" "$lib:$out/nutus-pkcs11-$target.so"; do
+    cmp "${pair%%:*}" "${pair#*:}" || { echo "build with scripts/reproducible-build.sh first" >&2; exit 1; }
+done
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 export SOURCE_DATE_EPOCH
@@ -33,11 +36,13 @@ trap 'rm -rf "$dir"' EXIT
 name=nutus-$version-x86_64-linux
 mkdir "$dir/$name"
 install -m 755 "$bin" "$dir/$name/nutus"
+install -m 644 "$lib" "$dir/$name/libnutus_pkcs11.so"
 install -m 644 packaging/linux/nutus.service README.md LICENSE "$dir/$name/"
 cat > "$dir/$name/INSTALL.txt" <<'TXT'
 nutus for Linux (x86_64, glibc 2.28 or later; needs libdbus and BlueZ)
 
   sudo install -m 755 nutus /usr/local/bin/
+  sudo install -D -m 644 libnutus_pkcs11.so /usr/local/lib/nutus/libnutus_pkcs11.so
   sudo install -m 644 nutus.service /usr/lib/systemd/user/
   systemctl --user daemon-reload
   systemctl --user enable --now nutus

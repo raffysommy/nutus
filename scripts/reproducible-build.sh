@@ -40,11 +40,15 @@ if [[ $target == x86_64-unknown-linux-gnu ]]; then
     # distributions too (RHEL 8, Debian 11, Ubuntu 20.04 and later).
     # Needs cargo-zigbuild 0.25.0 and zig 0.15.2 (`pip install ziglang==0.15.2`).
     command -v cargo-zigbuild >/dev/null || { echo "cargo-zigbuild is missing (cargo install --locked cargo-zigbuild@0.25.0)" >&2; exit 1; }
-    cargo zigbuild --release --locked -p nutus --target "$target.2.28"
+    cargo zigbuild --release --locked -p nutus -p nutus-pkcs11 --target "$target.2.28"
     cp "target/$target/release/nutus" "$out/nutus-$target"
+    cp "target/$target/release/libnutus_pkcs11.so" "$out/nutus-pkcs11-$target.so"
 else
-    cargo build --release --locked -p nutus
+    cargo build --release --locked -p nutus -p nutus-pkcs11
     cp target/release/nutus "$out/nutus-$target"
+    for lib in target/release/libnutus_pkcs11.{so,dylib}; do
+        [[ -e $lib ]] && cp "$lib" "$out/nutus-pkcs11-$target.${lib##*.}"
+    done
 fi
 
 if [[ $apk == 1 ]]; then

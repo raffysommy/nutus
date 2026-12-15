@@ -30,6 +30,8 @@ locked for a while) needs a tap and your fingerprint first.
 - 🔢 **Two-factor codes**: scan a site's authenticator QR code into the
   app; the browser extension (Chrome, Firefox) fills in the code on the
   sites you allowed, without you typing it.
+- 🪪 **Certificates and other apps**: client certificates in Firefox,
+  VPNs and cosign can use a phone key through the PKCS#11 module.
 - 📦 **Bring your keys**: move an existing SSH or GnuPG key onto the phone;
   it keeps its fingerprint, so nothing changes on your servers or GitHub.
 - 📡 **Away from Bluetooth** (optional): when the phone isn't nearby, SSH
@@ -100,6 +102,7 @@ minutes.
 More guides: [two-factor codes in the browser](docs/totp-autofill.md) ·
 [moving SSH keys to the phone](docs/ssh-import.md) ·
 [OpenPGP signing](docs/openpgp.md) ·
+[certificates and PKCS#11](docs/pkcs11.md) ·
 [away from Bluetooth](docs/ntfy.md) ·
 [Linux Bluetooth tips](docs/linux-bluetooth.md)
 
