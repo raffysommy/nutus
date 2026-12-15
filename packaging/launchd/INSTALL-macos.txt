@@ -1,0 +1,17 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+
+nutus for macOS (Apple silicon)
+
+The binary is not notarized by Apple: on first run macOS refuses it. Allow
+it in System Settings > Privacy & Security, or remove the quarantine flag:
+
+  xattr -d com.apple.quarantine nutus
+
+Install, and start the daemon now and at every login:
+
+  sudo install -m 755 nutus /usr/local/bin/
+  cp dev.nutus.daemon.plist ~/Library/LaunchAgents/
+  launchctl load ~/Library/LaunchAgents/dev.nutus.daemon.plist
+  nutus pair
+
+Guide: https://github.com/raffysommy/nutus/blob/main/docs/user-guide.md
