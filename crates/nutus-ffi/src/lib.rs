@@ -1089,6 +1089,7 @@ pub fn fido_make_credential_auth_data(
     spki: Vec<u8>,
     uv: bool,
     hmac_secret: bool,
+    cred_protect: Option<u8>,
 ) -> Result<Vec<u8>, NutusError> {
     Ok(nutus_core::fido::make_credential_auth_data(
         &rp_id,
@@ -1096,6 +1097,7 @@ pub fn fido_make_credential_auth_data(
         &spki,
         uv,
         hmac_secret,
+        cred_protect,
     )?)
 }
 

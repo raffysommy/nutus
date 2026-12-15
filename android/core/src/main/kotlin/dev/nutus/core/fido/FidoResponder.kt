@@ -41,6 +41,11 @@ class FidoCredential(
     val created: Long,
     val storage: Storage,
     val spki: ByteArray,
+    /**
+     * credProtect level: 1 any use, 2 found by site alone only after user
+     * verification, 3 only after user verification.
+     */
+    val credProtect: Int = 1,
 ) {
     val idHex: String get() = id.toHex()
 
@@ -73,6 +78,7 @@ interface FidoVault {
         rpId: String,
         user: FidoUser,
         discoverable: Boolean,
+        credProtect: Int,
         replaces: FidoCredential?,
     ): FidoCredential
 
@@ -186,8 +192,9 @@ class FidoResponder(
             }
             try {
                 val replaces = if (m.rk) mine.firstOrNull { it.discoverable && it.userId.contentEquals(m.user.id) } else null
-                val c = vault.create(m.rpId, m.user, m.rk, replaces)
-                val authData = fidoMakeCredentialAuthData(m.rpId, c.id, c.spki, true, m.hmacSecret)
+                val level = m.credProtect?.toInt() ?: 1
+                val c = vault.create(m.rpId, m.user, m.rk, level, replaces)
+                val authData = fidoMakeCredentialAuthData(m.rpId, c.id, c.spki, true, m.hmacSecret, m.credProtect)
                 // Self attestation: the new key signs its own registration.
                 ctap(fidoMakeCredentialResponse(authData, vault.sign(c, authData + m.clientDataHash)))
                 record(FidoEvent(now(), laptop.name, m.rpId, "register", "approved"))
@@ -205,12 +212,19 @@ class FidoResponder(
             return
         }
         val mine = vault.credentials().filter { it.rpId == g.rpId }
-        val found = if (g.allowList.isNotEmpty()) {
+        val listed = if (g.allowList.isNotEmpty()) {
             mine.filter { c -> g.allowList.any { it.contentEquals(c.id) } }
         } else {
             mine.filter { it.discoverable }.sortedByDescending { it.created }
         }
         val silent = !g.up && !g.uv
+        // credProtect: without user verification, level 3 is never found and
+        // level 2 only by its credential id. (Approvals always verify.)
+        val found = if (silent) {
+            listed.filter { it.credProtect < 3 && (it.credProtect < 2 || g.allowList.isNotEmpty()) }
+        } else {
+            listed
+        }
         if (found.isEmpty()) {
             ctap(status(NO_CREDENTIALS))
             if (!silent) record(FidoEvent(now(), laptop.name, g.rpId, "sign-in", "refused", "no credential for this site"))

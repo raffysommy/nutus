@@ -40,7 +40,13 @@ class FidoKeys(private val vault: Vault) : FidoVault {
     override fun credentials(): List<FidoCredential> = all
 
     @Synchronized
-    override fun create(rpId: String, user: FidoUser, discoverable: Boolean, replaces: FidoCredential?): FidoCredential {
+    override fun create(
+        rpId: String,
+        user: FidoUser,
+        discoverable: Boolean,
+        credProtect: Int,
+        replaces: FidoCredential?,
+    ): FidoCredential {
         val id = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val hex = id.toHex()
         fun spec(strongBox: Boolean) = KeyGenParameterSpec.Builder(signAlias(hex), KeyProperties.PURPOSE_SIGN)
@@ -76,6 +82,7 @@ class FidoKeys(private val vault: Vault) : FidoVault {
             created = System.currentTimeMillis() / 1000,
             storage = storageOf(kp.private),
             spki = kp.public.encoded,
+            credProtect = credProtect,
         )
         replaces?.let { deleteKeys(it.idHex) }
         creds = creds.filter { it.idHex != replaces?.idHex } + c
@@ -135,6 +142,7 @@ class FidoKeys(private val vault: Vault) : FidoVault {
                     else -> Storage.Software
                 },
                 spki = b64(o.getString("spki")),
+                credProtect = o.optInt("cred_protect", 1),
             )
         }
     }
@@ -151,6 +159,7 @@ class FidoKeys(private val vault: Vault) : FidoVault {
                     .put("created", c.created)
                     .put("storage", when (c.storage) { Storage.StrongBox -> "strongbox"; Storage.Tee -> "tee"; else -> "software" })
                     .put("spki", b64(c.spki))
+                    .put("cred_protect", c.credProtect)
                     .apply {
                         c.userName?.let { put("user_name", it) }
                         c.displayName?.let { put("display_name", it) }

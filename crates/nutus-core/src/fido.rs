@@ -80,6 +80,7 @@ pub const CREDENTIAL_ID_LEN: usize = 16;
 pub const ES256: i64 = -7;
 const ECDH_ES_HKDF_256: i64 = -25;
 const HMAC_SECRET: &str = "hmac-secret";
+const CRED_PROTECT: &str = "credProtect";
 
 /// A request or helper failed; `status` is the CTAP status to return.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -122,6 +123,10 @@ pub struct MakeCredential {
     pub uv: bool,
     /// The `hmac-secret` extension is asked for.
     pub hmac_secret: bool,
+    /// The `credProtect` level asked for (1 to 3), if any.
+    pub cred_protect: Option<u8>,
+    /// Names of every extension asked for, for logs.
+    pub extensions: Vec<String>,
     /// `pinAuth`, present only from platforms that think a PIN is set.
     pub pin_auth: Option<Vec<u8>>,
 }
@@ -362,13 +367,22 @@ fn make_credential(p: &Params) -> Result<MakeCredential, FidoError> {
     if option(options, "up")? == Some(false) {
         return Err(err(status::INVALID_OPTION, "up=false in makeCredential"));
     }
-    let hmac_secret = match p.get(6) {
-        None => false,
-        Some(e) => matches!(
-            text_field(as_map(e, "extensions")?, HMAC_SECRET),
-            Some(Value::Bool(true))
-        ),
+    let ext: &[(Value, Value)] = match p.get(6) {
+        None => &[],
+        Some(e) => as_map(e, "extensions")?,
     };
+    let hmac_secret = matches!(text_field(ext, HMAC_SECRET), Some(Value::Bool(true)));
+    let cred_protect = match text_field(ext, CRED_PROTECT) {
+        None => None,
+        Some(v) => match v.as_integer().and_then(|i| u8::try_from(i).ok()) {
+            Some(n @ 1..=3) => Some(n),
+            _ => return Err(err(status::INVALID_PARAMETER, "credProtect level")),
+        },
+    };
+    let extensions = ext
+        .iter()
+        .filter_map(|(k, _)| k.as_text().map(str::to_owned))
+        .collect();
     Ok(MakeCredential {
         client_data_hash,
         rp_id,
@@ -383,6 +397,8 @@ fn make_credential(p: &Params) -> Result<MakeCredential, FidoError> {
         rk: option(options, "rk")?.unwrap_or(false),
         uv: option(options, "uv")?.unwrap_or(false),
         hmac_secret,
+        cred_protect,
+        extensions,
         pin_auth: pin_auth(p, 8)?,
     })
 }
@@ -488,7 +504,10 @@ fn ok_response(v: &Value) -> Vec<u8> {
 pub fn get_info() -> Vec<u8> {
     ok_response(&cmap(vec![
         (int(1), Value::Array(vec![text("FIDO_2_0")])),
-        (int(2), Value::Array(vec![text(HMAC_SECRET)])),
+        (
+            int(2),
+            Value::Array(vec![text(CRED_PROTECT), text(HMAC_SECRET)]),
+        ),
         (int(3), Value::Bytes(AAGUID.to_vec())),
         (
             int(4),
@@ -556,6 +575,7 @@ pub fn make_credential_auth_data(
     spki: &[u8],
     uv: bool,
     hmac_secret: bool,
+    cred_protect: Option<u8>,
 ) -> Result<Vec<u8>, FidoError> {
     let point = point_of_spki(spki)?;
     let id_len = u16::try_from(credential_id.len())
@@ -568,9 +588,16 @@ pub fn make_credential_auth_data(
     if uv {
         f |= flags::UV;
     }
-    let ext = hmac_secret.then(|| {
+    let mut ext = Vec::new();
+    if let Some(n) = cred_protect {
+        ext.push((text(CRED_PROTECT), int(i64::from(n))));
+    }
+    if hmac_secret {
+        ext.push((text(HMAC_SECRET), Value::Bool(true)));
+    }
+    let ext = (!ext.is_empty()).then(|| {
         f |= flags::ED;
-        value_to_bytes(&cmap(vec![(text(HMAC_SECRET), Value::Bool(true))]))
+        value_to_bytes(&cmap(ext))
     });
     Ok(auth_data(rp_id, f, Some(&attested), ext.as_deref()))
 }
@@ -836,7 +863,13 @@ mod tests {
             ),
         ];
         if ext {
-            m.push((int(6), tmap(vec![("hmac-secret", Value::Bool(true))])));
+            m.push((
+                int(6),
+                tmap(vec![
+                    ("hmac-secret", Value::Bool(true)),
+                    ("credProtect", int(2)),
+                ]),
+            ));
         }
         request(cmd::MAKE_CREDENTIAL, Value::Map(m))
     }
@@ -851,6 +884,8 @@ mod tests {
         assert_eq!(m.user.name.as_deref(), Some("alice"));
         assert_eq!(m.user.display_name.as_deref(), Some("Alice"));
         assert!(m.es256 && m.rk && m.uv && m.hmac_secret);
+        assert_eq!(m.cred_protect, Some(2));
+        assert_eq!(m.extensions, vec!["hmac-secret", "credProtect"]);
         assert_eq!(m.exclude_list, vec![vec![1; 16]]);
         let FidoCommand::MakeCredential(m) = parse(&make_credential_request(&[-257], false)) else {
             panic!("not makeCredential");
@@ -897,8 +932,15 @@ mod tests {
         let sk = p256::SecretKey::from_slice(&[0x42; 32]).unwrap();
         use p256::pkcs8::EncodePublicKey;
         let spki = sk.public_key().to_public_key_der().unwrap();
-        let ad = make_credential_auth_data("webauthn.io", &[9; 16], spki.as_bytes(), true, true)
-            .unwrap();
+        let ad = make_credential_auth_data(
+            "webauthn.io",
+            &[9; 16],
+            spki.as_bytes(),
+            true,
+            true,
+            Some(2),
+        )
+        .unwrap();
         let r = make_credential_response(&ad, &[0x30, 0]);
         assert_eq!(r[0], status::OK);
         let v: Value = ciborium::from_reader(&r[1..]).unwrap();
@@ -922,7 +964,15 @@ mod tests {
         let point = sk.public_key().to_sec1_bytes();
         assert_eq!(key, cose_p256(&point, ES256));
         let ext: Value = ciborium::from_reader(rest).unwrap();
-        assert_eq!(ext, cmap(vec![(text(HMAC_SECRET), Value::Bool(true))]));
+        assert_eq!(
+            ext,
+            cmap(vec![
+                (text(HMAC_SECRET), Value::Bool(true)),
+                (text(CRED_PROTECT), int(2)),
+            ])
+        );
+        // Same length: "credProtect" sorts before "hmac-secret".
+        assert_eq!(ext.as_map().unwrap()[0].0, text(CRED_PROTECT));
         // CTAP2 canonical: "plat" (longer) after "uv" in getInfo.
         let info = get_info();
         let v: Value = ciborium::from_reader(&info[1..]).unwrap();

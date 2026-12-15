@@ -170,8 +170,9 @@ class NutusService : Service() {
                     rpId: String,
                     user: dev.nutus.core.proto.FidoUser,
                     discoverable: Boolean,
+                    credProtect: Int,
                     replaces: dev.nutus.core.fido.FidoCredential?,
-                ) = fidoKeys.create(rpId, user, discoverable, replaces).also {
+                ) = fidoKeys.create(rpId, user, discoverable, credProtect, replaces).also {
                     Nutus.update { s -> s.copy(fidoCredentials = fidoKeys.all) }
                 }
             },

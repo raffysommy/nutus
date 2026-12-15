@@ -36,11 +36,11 @@ class FidoResponderJvmTest {
 
         override fun credentials() = creds.toList()
 
-        override fun create(rpId: String, user: FidoUser, discoverable: Boolean, replaces: FidoCredential?): FidoCredential {
+        override fun create(rpId: String, user: FidoUser, discoverable: Boolean, credProtect: Int, replaces: FidoCredential?): FidoCredential {
             replaces?.let { r -> creds.removeAll { it.idHex == r.idHex } }
             val kp = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
             val id = ByteArray(16) { (++n).toByte() }
-            val c = FidoCredential(id, rpId, user.id, user.name, user.displayName, discoverable, 1_700_000_000L + n, Storage.StrongBox, kp.public.encoded)
+            val c = FidoCredential(id, rpId, user.id, user.name, user.displayName, discoverable, 1_700_000_000L + n, Storage.StrongBox, kp.public.encoded, credProtect)
             pairs[c.idHex] = kp
             creds += c
             return c
@@ -124,8 +124,10 @@ class FidoResponderJvmTest {
         rk: Boolean = true,
         algs: List<Int> = listOf(-7),
         exclude: List<ByteArray> = emptyList(),
+        credProtect: Int? = null,
     ): ByteArray = byteArrayOf(0x01) + enc(
         mapOf(
+            6 to (if (credProtect != null) mapOf("credProtect" to credProtect) else emptyMap<String, Any>()),
             1 to cdh,
             2 to mapOf("id" to rp, "name" to "WebAuthn.io"),
             3 to mapOf("id" to userId.toByteArray(), "name" to userId.removeSuffix("-id"), "displayName" to "Someone"),
@@ -210,6 +212,23 @@ class FidoResponderJvmTest {
         assertTrue(r.asked.isEmpty())
         // A non-discoverable credential is not found without its id.
         assertEquals(FidoResponder.NO_CREDENTIALS.toInt(), send(r, getAssertion())[0].toInt())
+    }
+
+    @Test
+    fun credProtectHidesCredentialsFromSilentProbes() {
+        val r = Rig(true)
+        val made = response(send(r, makeCredential(userId = "a-id", credProtect = 2)))
+        // credProtect echoed in the extensions (ED flag set).
+        assertEquals(0xc5, (made[2L] as ByteArray)[32].toInt() and 0xff)
+        send(r, makeCredential(userId = "b-id", credProtect = 3))
+        val (two, three) = r.vault.creds
+        assertEquals(listOf(2, 3), listOf(two.credProtect, three.credProtect))
+        val probe = { allow: List<ByteArray> -> send(r, getAssertion(allow = allow, up = false))[0].toInt() }
+        assertEquals(0, probe(listOf(two.id)))
+        assertEquals(FidoResponder.NO_CREDENTIALS.toInt(), probe(listOf(three.id)))
+        assertEquals(FidoResponder.NO_CREDENTIALS.toInt(), probe(emptyList()))
+        // With an approval (always verified) both are found.
+        assertEquals(2L, response(send(r, getAssertion()))[5L])
     }
 
     @Test

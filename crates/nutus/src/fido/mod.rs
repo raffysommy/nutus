@@ -69,6 +69,15 @@ pub async fn relay(commands: mpsc::Sender<Command>, ctap: Vec<u8>) -> Vec<u8> {
     if command == cmd::GET_INFO {
         return nutus_core::fido::get_info();
     }
+    if let nutus_core::fido::FidoCommand::MakeCredential(m) = nutus_core::fido::parse(&ctap) {
+        tracing::debug!(
+            rp = m.rp_id,
+            rk = m.rk,
+            uv = m.uv,
+            extensions = ?m.extensions,
+            "makeCredential"
+        );
+    }
     tracing::debug!(command, "CTAP request to the phone");
     match crate::api::ask(&commands, Message::CtapRequest(CtapRequest { ctap }), LIMIT).await {
         Ok(Message::CtapResponse(CtapResponse::Ctap { ctap })) if !ctap.is_empty() => {
