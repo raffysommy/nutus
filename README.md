@@ -42,6 +42,9 @@ locked for a while) needs a tap and your fingerprint first.
   sites you allowed, without you typing it.
 - 🪪 **Certificates and other apps**: client certificates in Firefox,
   VPNs and cosign can use a phone key through the PKCS#11 module.
+- 🔐 **Passkeys** (Linux): the phone acts as a FIDO2 security key for
+  websites and for `ssh-keygen -t ecdsa-sk`; every sign-in is approved on
+  the phone.
 - 📦 **Bring your keys**: move an existing SSH or GnuPG key onto the phone;
   it keeps its fingerprint, so nothing changes on your servers or GitHub.
 - 📡 **Away from Bluetooth** (optional): when the phone isn't nearby, SSH
@@ -116,6 +119,7 @@ More guides: [two-factor codes in the browser](docs/totp-autofill.md) ·
 [moving SSH keys to the phone](docs/ssh-import.md) ·
 [OpenPGP signing](docs/openpgp.md) ·
 [certificates and PKCS#11](docs/pkcs11.md) ·
+[passkeys and security key](docs/fido.md) ·
 [away from Bluetooth](docs/ntfy.md) ·
 [Linux Bluetooth tips](docs/linux-bluetooth.md)
 
