@@ -8,7 +8,17 @@
 <p align="center"><b>Your Android phone as the security key for your laptop.</b><br>
 SSH logins, Git commit signing and two-factor codes, with the keys locked inside your phone.</p>
 
+<p align="center"><a href="https://github.com/raffysommy/nutus/releases/latest"><img src="https://img.shields.io/github/v/release/raffysommy/nutus" alt="Latest release"></a></p>
+
 ---
+
+*nutus* is Latin for "nod": the consent you give without a word. That is
+what the phone does for your laptop. It is also an acronym: **N**earby,
+**U**ser-**T**rusted **U**nlock and **S**igning.
+
+**Released:** the Android app and the laptop program for Linux and macOS
+are available as ready-made downloads, with checksums and reproducible
+builds; see [Install](#install).
 
 ## What it does
 
@@ -66,6 +76,9 @@ locked for a while) needs a tap and your fingerprint first.
 ## Install
 
 Everything is on the **[releases page](https://github.com/raffysommy/nutus/releases/latest)**.
+In short: install the app on the phone, install the package on the laptop,
+turn the daemon on, then run `nutus pair` and scan the QR code with the
+app. The [user guide](docs/user-guide.md) has every step.
 
 **Phone** (pick one; both keep your keys if you switch later):
 
