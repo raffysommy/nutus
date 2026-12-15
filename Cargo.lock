@@ -2124,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "nutus"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "base64ct",
@@ -2165,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "nutus-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "base64ct",
@@ -2194,7 +2194,7 @@ dependencies = [
 
 [[package]]
 name = "nutus-ffi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nutus-core",
  "serde_json",

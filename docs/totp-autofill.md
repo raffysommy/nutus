@@ -23,11 +23,13 @@ connected over Bluetooth.
 1. `nutus daemon` running and connected (`nutus status`).
 2. `nutus setup-browser` installs the native messaging host for the
    browsers it finds.
-3. Build the extension: `cd extension && npm ci && npm run build`.
-   - Chrome: `chrome://extensions` → Developer mode → Load unpacked →
-     `extension/dist`. The id must be `dhfcfkmefdolopadbbmgaapipoojlbpg`.
+3. Get the extension: unzip `nutus-extension.zip` from the releases page
+   into a folder of its own, or build it (`cd extension && npm ci && npm
+   run build`, giving `extension/dist`).
+   - Chrome: `chrome://extensions` → Developer mode → Load unpacked → that
+     folder. The id must be `dhfcfkmefdolopadbbmgaapipoojlbpg`.
    - Firefox: `about:debugging#/runtime/this-firefox` → Load Temporary
-     Add-on → `extension/dist/manifest.json`.
+     Add-on → `manifest.json` in that folder.
 4. Click the nutus toolbar button: it lists the phone's accounts; **Allow
    nutus on N sites** grants access to the allow-listed sites only.
 
