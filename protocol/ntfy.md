@@ -31,7 +31,10 @@ not secret; they only keep pairings apart.
      sends the 4 ASCII bytes `wake`.
 
   On a wake, the phone reads the `req` topic (below) and answers every
-  request it has not answered yet. The replay cache (below) makes reading
+  request it has not answered yet. A server may make a message readable
+  only a moment after accepting it (ntfy.sh: about a second), and a wake
+  can arrive sooner, so while a read finds nothing new the phone reads
+  again, after 1, 2 and 3 more seconds. The replay cache (below) makes reading
   the same request twice harmless.
 - **Responses (phone → laptop)** go to the `resp` topic.
 

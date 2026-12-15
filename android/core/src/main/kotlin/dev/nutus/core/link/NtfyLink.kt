@@ -41,6 +41,7 @@ class NtfyLink(
      */
     private val fetch: (laptop: PairedLaptop, topic: String, since: Long) -> List<ByteArray>,
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
+    private val sleep: (Long) -> Unit = { Thread.sleep(it) },
 ) {
     private val replay = NtfyReplayCache()
 
@@ -51,9 +52,25 @@ class NtfyLink(
      */
     fun onWake(instance: String): List<NtfyOutcome> {
         val laptop = laptops().firstOrNull { it.idHex == instance } ?: return listOf(NtfyOutcome.UNKNOWN_LAPTOP)
-        // A little more than the window, for clock skew against the server.
-        val since = now() - ntfyFreshSecs().toLong() - 10
-        return fetch(laptop, ntfyReqTopic(laptop.pairingKey), since).map { onFrame(instance, it) }
+        val topic = ntfyReqTopic(laptop.pairingKey)
+        val outcomes = mutableListOf<NtfyOutcome>()
+        // ntfy.sh may take about a second to make a published message
+        // readable, and a Firebase wake can be quicker: read again a few
+        // times while nothing new turns up.
+        for (wait in RETRY_MS) {
+            sleep(wait)
+            // A little more than the window, for clock skew against the server.
+            val since = now() - ntfyFreshSecs().toLong() - 10
+            val round = fetch(laptop, topic, since).map { onFrame(instance, it) }
+            outcomes += round
+            if (round.any { it != NtfyOutcome.STALE_OR_REPLAYED }) break
+        }
+        return outcomes
+    }
+
+    companion object {
+        /** Pauses before each read of the `req` topic after a wake. */
+        val RETRY_MS = longArrayOf(0, 1000, 2000, 3000)
     }
 
     /** Handles the request frame `frame` read from the `req` topic of pairing `instance`. */

@@ -52,7 +52,9 @@ class NtfyLinkJvmTest {
         post = { l, topic, frame -> posted += Triple(l.ntfy, topic, frame) },
         fetch = { l, topic, since -> fetched += Triple(l.ntfy, topic, since); reqTopic.toList() },
         now = { clock },
+        sleep = { slept += it },
     )
+    private val slept = mutableListOf<Long>()
 
     private fun key(purpose: Purpose) = KeyInfo(
         ByteArray(16), Alg.EcdsaP256, purpose, Protection.PerUse, Storage.StrongBox, KeyOrigin.Generated,
@@ -121,6 +123,7 @@ class NtfyLinkJvmTest {
         reqTopic += byteArrayOf(1, 2, 3)
         assertEquals(listOf(NtfyOutcome.ANSWERED, NtfyOutcome.UNREADABLE), link.onWake(laptop.idHex))
         assertEquals(Triple("https://ntfy.example", ntfyReqTopic(laptop.pairingKey), clock - 130), fetched.single())
+        assertEquals(listOf(0L), slept)
         assertEquals(1, posted.size)
         // A second wake (another request, or a repeated push) re-reads the topic.
         reqTopic += request(Message.Ping, id = 21)
@@ -130,5 +133,17 @@ class NtfyLinkJvmTest {
         )
         assertEquals(2, posted.size)
         assertEquals(listOf(NtfyOutcome.UNKNOWN_LAPTOP), link.onWake("00"))
+    }
+
+    @Test
+    fun aWakeBeforeTheRequestIsReadableReadsAgain() {
+        reqTopic += request(Message.Ping, id = 30)
+        link.onWake(laptop.idHex)
+        slept.clear()
+        fetched.clear()
+        // Only the old request is readable for now: read again, at most four times.
+        assertEquals(List(4) { NtfyOutcome.STALE_OR_REPLAYED }, link.onWake(laptop.idHex))
+        assertEquals(listOf(0L, 1000L, 2000L, 3000L), slept)
+        assertEquals(4, fetched.size)
     }
 }
