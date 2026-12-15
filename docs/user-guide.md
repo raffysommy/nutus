@@ -221,6 +221,28 @@ after the next Bluetooth connection. Otherwise, install the **ntfy** app
 on the phone, then in nutus open **Laptops** and tap **Set up push**.
 Details and the choice of server: [ntfy.md](ntfy.md).
 
+## 9. Lock the laptop when you walk away (optional)
+
+```sh
+nutus walk-away on              # lock 30 s after the phone leaves
+nutus walk-away on --after 60   # or another delay (10 s or more)
+nutus walk-away off
+```
+
+When the Bluetooth connection to the phone has been gone for that long,
+the laptop locks its screen; if the phone comes back sooner, nothing
+happens. It locks once per absence and never just because the daemon
+started without the phone. Turning the phone's Bluetooth off, or the phone
+switching off, counts as leaving. It's a convenience, not a security
+feature: unlocking is your usual password.
+
+- **Linux:** locks through `loginctl lock-session`, which GNOME, KDE and
+  most desktops follow; with a bare window manager, run a locker that
+  listens for it, such as `xss-lock`.
+- **macOS:** puts the display to sleep. Set System Settings → Lock Screen
+  → "Require password after screen saver begins or display is turned off"
+  to **Immediately**.
+
 ## Everyday use
 
 - **Approvals**: when the phone needs you, a full-screen request shows what
