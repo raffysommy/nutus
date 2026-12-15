@@ -36,8 +36,8 @@ apksigcopier compare nutus.apk --unsigned /tmp/out/nutus-unsigned.apk && echo sa
 apksigcopier compare nutus-gms.apk --unsigned /tmp/out/nutus-gms-unsigned.apk && echo same
 ```
 
-The release workflow (`docs/releasing.md`) signs exactly the files this
-script produced: signing adds only the APK signing block.
+The release workflow (`.github/workflows/release.yml`) signs exactly the
+files this script produced: signing adds only the APK signing block.
 
 F-Droid builds each release itself and publishes the developer's signed
 APK only when its build matches (`packaging/fdroid/dev.nutus.app.yml`).

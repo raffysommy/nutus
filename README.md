@@ -84,7 +84,6 @@ Jetpack Compose), plus an MV3 browser extension.
 - [Design and threat model](docs/DESIGN.md)
 - [Wire protocol and test vectors](protocol/)
 - [Reproducible builds](docs/reproducible-builds.md)
-- [Releasing](docs/releasing.md)
 
 ```sh
 cargo test --workspace --all-features

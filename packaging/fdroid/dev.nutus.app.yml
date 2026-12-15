@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build recipe for fdroiddata (metadata/dev.nutus.app.yml), a draft: check
 # it with `fdroid build -v dev.nutus.app` before submitting.
-# AllowedAPKSigningKeys is the release certificate (docs/releasing.md). Store texts and the icon come
+# AllowedAPKSigningKeys is the release certificate. Store texts and the icon come
 # from fastlane/metadata/android in this repository.
 Categories:
   - Security

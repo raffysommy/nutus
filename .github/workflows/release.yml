@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Release on a `vX.Y.Z` tag (docs/releasing.md): reproducible Linux binary
+# Release on a `vX.Y.Z` tag: reproducible Linux binary
 # and unsigned APKs, a macOS binary and the browser extension; the APKs are
 # signed in the `release` environment, which waits for a maintainer's
 # approval and alone holds the signing key; then a GitHub release with
