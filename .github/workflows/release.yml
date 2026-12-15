@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Release on a `vX.Y.Z` tag (docs/releasing.md): reproducible Linux binary
+# and unsigned APKs, a macOS binary and the browser extension; the APKs are
+# signed in the `release` environment, which waits for a maintainer's
+# approval and alone holds the signing key; then a GitHub release with
+# SHA256SUMS.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NDK_VERSION: "30.0.16248370"
+
+jobs:
+  # Same script and toolchains as the CI job `reproducible`: anyone can
+  # rebuild these files bit for bit (docs/reproducible-builds.md).
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag matches the version
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "::error::tag $GITHUB_REF_NAME but Cargo.toml says $v"; exit 1; }
+          grep -q "versionName = \"$v\"" android/app/build.gradle.kts
+          grep -q "\"version\": \"$v\"" extension/manifest.json
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: "platforms;android-37.2 build-tools;37.0.0 ndk;${{ env.NDK_VERSION }}"
+      - name: Rust for Android
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo install --locked cargo-ndk@4.1.2
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - name: Reproducible build
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+        run: scripts/reproducible-build.sh "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          export RUSTFLAGS="--remap-path-prefix=$PWD=/nutus --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME=/home"
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) CARGO_INCREMENTAL=0
+          cargo build --release --locked -p nutus
+          mkdir -p "$RUNNER_TEMP/out"
+          cp target/release/nutus "$RUNNER_TEMP/out/nutus-$(rustc -vV | sed -n 's/^host: //p')"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  extension:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Zip
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          (cd dist && zip -X -q -r "$RUNNER_TEMP/out/nutus-extension.zip" .)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  # The only job that sees the signing key: no checkout, no repository code,
+  # no third-party action; it waits for approval in the `release` environment.
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: unsigned
+      - name: Sign
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          umask 077
+          ks="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$ks"' EXIT
+          printf %s "$KEYSTORE_B64" | base64 -d > "$ks"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          mkdir -p signed
+          # Signing must add only the APK signing block, so that F-Droid can
+          # match the APK against its own build: apksigner re-aligns entries
+          # unless told not to (checked in `verify`).
+          for f in nutus nutus-gms; do
+            "$bt/apksigner" sign --alignment-preserved --ks "$ks" --ks-pass env:KS_PASS --ks-key-alias "$KEY_ALIAS" \
+              --out "signed/$f.apk" "unsigned/$f-unsigned.apk"
+            "$bt/apksigner" verify --verbose --print-certs "signed/$f.apk" | grep -E "Verified using|SHA-256 digest"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: signed
+          if-no-files-found: error
+
+  # The signed APKs are the reproducible builds plus a signature, as F-Droid
+  # checks them. No secrets and no write access here.
+  verify:
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: Signed = unsigned + signature
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet apksigcopier==1.1.1
+          export PATH="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1):$PATH"
+          for f in nutus nutus-gms; do
+            "$RUNNER_TEMP/venv/bin/apksigcopier" compare "artifacts/signed/$f.apk" \
+              --unsigned "artifacts/build/$f-unsigned.apk"
+          done
+
+  publish:
+    needs: [build, macos, extension, sign, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: Assets
+        run: |
+          mkdir assets
+          cp artifacts/build/nutus-x86_64-unknown-linux-gnu artifacts/macos/nutus-* \
+             artifacts/signed/*.apk artifacts/extension/nutus-extension.zip assets/
+          (cd assets && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" assets/* --repo "$GITHUB_REPOSITORY" \
+            --title "nutus ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag

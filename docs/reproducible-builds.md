@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Reproducible builds
 
-Anyone can check that a released `nutus` binary or `nutus.apk` was built
-from the published source: build the same commit and compare.
+Anyone can check that a released Linux `nutus` binary, `nutus.apk` or
+`nutus-gms.apk` was built from the published source: build the same commit and compare.
 
 ```sh
 git checkout v<version>
@@ -11,7 +11,8 @@ cat /tmp/out/SHA256SUMS
 ```
 
 The script builds the laptop binary for the host (`nutus-<target>`) and the
-unsigned release APK (`nutus-unsigned.apk`). Same commit and same
+unsigned release APKs: `nutus-unsigned.apk` (the F-Droid build, flavor
+`foss`) and `nutus-gms-unsigned.apk` (with Firebase). Same commit and same
 toolchains give the same bytes, whatever the directory or the user:
 
 - **Rust:** the toolchain is pinned by `rust-toolchain.toml` and the crates
@@ -32,7 +33,11 @@ signature over and compare, as F-Droid does:
 
 ```sh
 apksigcopier compare nutus.apk --unsigned /tmp/out/nutus-unsigned.apk && echo same
+apksigcopier compare nutus-gms.apk --unsigned /tmp/out/nutus-gms-unsigned.apk && echo same
 ```
+
+The release workflow (`docs/releasing.md`) signs exactly the files this
+script produced: signing adds only the APK signing block.
 
 F-Droid builds each release itself and publishes the developer's signed
 APK only when its build matches (`packaging/fdroid/dev.nutus.app.yml`).

@@ -37,7 +37,8 @@ fun gmsValues(): Map<String, String> {
 }
 
 android {
-    // Placeholder application id, to be confirmed before the first release.
+    // The application id is permanent: installed apps, F-Droid and the
+    // Firebase project (gms) all know the app by it.
     namespace = "dev.nutus.app"
     compileSdk {
         version = release(libs.versions.compile.sdk.api.get().toInt()) {
@@ -51,7 +52,7 @@ android {
         minSdk = libs.versions.min.sdk.get().toInt()
         targetSdk = libs.versions.target.sdk.get().toInt()
         versionCode = 1
-        versionName = "0.0.1"
+        versionName = "0.1.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
