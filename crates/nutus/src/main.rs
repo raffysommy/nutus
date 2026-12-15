@@ -71,6 +71,15 @@ enum Cmd {
     Status,
     /// List paired phones.
     List,
+    /// Lock the screen when the phone has been gone for a while (off by
+    /// default). Without arguments, shows the setting.
+    WalkAway {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+        /// Seconds without the phone before locking (at least 10).
+        #[arg(long, default_value_t = 30)]
+        after: u64,
+    },
     /// Forget a paired phone (by name or id prefix).
     Unpair { phone: String },
     /// Keys on the phone, with origin and protection level.
@@ -315,6 +324,7 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
             println!("  or in ~/.ssh/config: IdentityAgent {}", agent.display());
             Ok(())
         }
+        Cmd::WalkAway { state, after } => walk_away(&paths, state.as_deref(), after),
         Cmd::List => {
             let store = blocking(move || Store::open(paths)).await??;
             if store.pairings().is_empty() {
@@ -895,6 +905,30 @@ async fn terminated() -> std::io::Result<()> {
     std::future::pending().await
 }
 
+fn walk_away(paths: &Paths, state: Option<&str>, after: u64) -> Result<(), Error> {
+    use nutus::walkaway::{self, MIN_AFTER, Settings};
+    match state {
+        Some("on") => {
+            if after < MIN_AFTER.as_secs() {
+                return Err(
+                    format!("--after must be at least {} seconds", MIN_AFTER.as_secs()).into(),
+                );
+            }
+            walkaway::save(&paths.config, Some(Settings { after_secs: after }))?;
+        }
+        Some(_) => walkaway::save(&paths.config, None)?,
+        None => {}
+    }
+    match walkaway::load(&paths.config) {
+        Some(s) => println!(
+            "walk-away lock: on; the screen locks {} s after the phone leaves",
+            s.after().as_secs()
+        ),
+        None => println!("walk-away lock: off (turn it on with `nutus walk-away on`)"),
+    }
+    Ok(())
+}
+
 async fn run_daemon(paths: Paths) -> Result<(), Error> {
     let (store, identity) = blocking(move || -> Result<_, Error> {
         let mut s = Store::open(paths)?;
@@ -921,7 +955,15 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
         st_rx.clone(),
         cache,
     ));
-    tokio::spawn(api::serve(listener, cmd_tx, st_rx));
+    tokio::spawn(api::serve(listener, cmd_tx, st_rx.clone()));
+    let config = store.paths().config.clone();
+    tokio::spawn(nutus::walkaway::watch(
+        st_rx,
+        move || nutus::walkaway::load(&config).map(|s| s.after()),
+        || {
+            tokio::task::spawn_blocking(nutus::walkaway::lock_screen);
+        },
+    ));
 
     let store = std::sync::Arc::new(std::sync::Mutex::new(store));
     let s2 = store.clone();

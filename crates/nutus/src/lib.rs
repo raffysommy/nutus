@@ -15,3 +15,4 @@ pub mod pairing;
 pub mod ssh_agent;
 pub mod store;
 pub mod transport;
+pub mod walkaway;
