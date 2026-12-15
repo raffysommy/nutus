@@ -10,7 +10,40 @@
 //! key that cannot answer. Requests never go over ntfy.
 
 pub mod ctaphid;
+#[cfg(target_os = "linux")]
 pub mod uhid;
+
+/// Elsewhere there is no `/dev/uhid`: creating the device always fails.
+#[cfg(not(target_os = "linux"))]
+pub mod uhid {
+    use super::ctaphid::Packet;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Event {
+        Output(Packet),
+        Other,
+    }
+
+    #[derive(Debug)]
+    pub struct Device;
+
+    impl Device {
+        pub fn create(_name: &str) -> std::io::Result<Self> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "the virtual security key needs Linux (/dev/uhid)",
+            ))
+        }
+
+        pub async fn next(&self) -> std::io::Result<Event> {
+            std::future::pending().await
+        }
+
+        pub fn send(&self, _report: &Packet) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+}
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
