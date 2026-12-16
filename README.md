@@ -10,6 +10,8 @@ SSH logins, Git commit signing and two-factor codes, with the keys locked inside
 
 <p align="center"><a href="https://github.com/raffysommy/nutus/releases/latest"><img src="https://img.shields.io/github/v/release/raffysommy/nutus" alt="Latest release"></a></p>
 
+<p align="center"><img src="docs/images/demo.gif" width="800" alt="A terminal runs ssh demo-server; the phone asks to approve the login, showing the verified host key; after a fingerprint the server says welcome."></p>
+
 ---
 
 *nutus* is Latin for "nod": the consent you give without a word. That is
@@ -141,6 +143,11 @@ cargo test --workspace --all-features
 cd android && ./gradlew :app:assembleDebug
 cd extension && npm ci && npm run build
 ```
+
+## Security
+
+Found a vulnerability? Please report it privately; see
+[SECURITY.md](SECURITY.md).
 
 ## Licence
 
