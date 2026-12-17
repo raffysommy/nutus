@@ -3,7 +3,12 @@ package dev.nutus.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.NotificationManager
+import android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import android.hardware.biometrics.BiometricPrompt
+import android.os.CancellationSignal
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -74,6 +79,31 @@ class MainActivity : ComponentActivity() {
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (hasPermissions()) NutusService.start(this)
         refresh()
+    }
+
+    /**
+     * Pairing gives a laptop the phone's keys: it needs the owner's
+     * fingerprint or PIN, not only an unlocked phone in someone's hand.
+     */
+    private fun confirmPairing(laptopName: String) {
+        if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) {
+            Nutus.update { it.copy(error = getString(R.string.pair_needs_lock)) }
+            Nutus.service?.decide(false)
+            return
+        }
+        val prompt = BiometricPrompt.Builder(this)
+            .setTitle(getString(R.string.pair_confirm_prompt, laptopName))
+            .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
+            .build()
+        prompt.authenticate(
+            CancellationSignal(),
+            mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    Nutus.service?.decide(true)
+                }
+            },
+        )
     }
 
     private val scan = registerForActivityResult(ScanContract()) { result ->
@@ -285,8 +315,15 @@ class MainActivity : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = {},
                 title = { Text(stringResource(R.string.confirm_title)) },
-                text = { Text(stringResource(R.string.confirm_text, c.laptopName, c.fingerprint)) },
-                confirmButton = { Button(onClick = { Nutus.service?.decide(true) }) { Text(stringResource(R.string.pair)) } },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (c.duplicate) {
+                            Text(stringResource(R.string.confirm_duplicate, c.laptopName), color = MaterialTheme.colorScheme.error)
+                        }
+                        Text(stringResource(R.string.confirm_text, c.laptopName, c.fingerprint))
+                    }
+                },
+                confirmButton = { Button(onClick = { confirmPairing(c.laptopName) }) { Text(stringResource(R.string.pair)) } },
                 dismissButton = { TextButton(onClick = { Nutus.service?.decide(false) }) { Text(stringResource(R.string.reject)) } },
             )
         }

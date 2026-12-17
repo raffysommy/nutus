@@ -26,6 +26,13 @@
     <string name="reject">Reject</string>
     <string name="channel_approvals">Approval requests</string>
     <string name="channel_activity">Codes and signatures given</string>
+    <string name="channel_pairing">New laptops paired</string>
+    <string name="paired_title">Paired with %1$s</string>
+    <string name="paired_text">Laptop key %1$s. If you did not pair this laptop, remove it in Laptops now.</string>
+    <string name="activity_pair">Paired a new laptop</string>
+    <string name="pair_needs_lock">Set a screen lock first: pairing a laptop needs your fingerprint or PIN.</string>
+    <string name="pair_confirm_prompt">Pair with %1$s</string>
+    <string name="confirm_duplicate">Another paired laptop is already called %1$s. A laptop chooses its own name: check the key.</string>
     <string name="approve_totp_title">Code for %1$s?</string>
     <string name="approve_totp_text">%1$s asks for a code for %2$s</string>
     <string name="approve_ssh_title">SSH login with %1$s?</string>
@@ -137,6 +144,8 @@
     <string name="ssh_remove_text">The private key is deleted from the Keystore. Hosts that only accept this key will refuse you.</string>
     <string name="ssh_hosts_title">Servers for %1$s</string>
     <string name="ssh_trusted">Trusted: no need to ask</string>
+    <string name="ssh_host_from">From %1$s</string>
+    <string name="ssh_host_from_legacy">From laptops paired before this host was added</string>
     <string name="ssh_untrust">Stop trusting</string>
     <string name="ssh_signed_title">SSH login with %1$s</string>
     <string name="ssh_signed_text">From %1$s to %2$s</string>
@@ -227,7 +236,7 @@
     <string name="ssh_label_hint">For example “work laptop” or “GitHub”</string>
     <string name="advanced_show">Advanced options</string>
     <string name="advanced_hide">Hide advanced options</string>
-    <string name="ssh_hosts_explain">Servers this key has logged in to, by their host key fingerprint.</string>
+    <string name="ssh_hosts_explain">Servers this key has logged in to, by their host key fingerprint. Each counts for the laptop it was approved from: another laptop asks again.</string>
     <string name="codes_explain">Two-factor codes, like an authenticator app. The browser extension fills them in on the sites you allow, without you typing them.</string>
     <string name="codes_none">No sign-in codes yet</string>
     <string name="codes_none_text">When a site offers two-factor sign-in with an authenticator app, tap “Add” and scan the QR code it shows.</string>

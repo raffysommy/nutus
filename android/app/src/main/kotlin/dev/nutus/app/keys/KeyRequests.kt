@@ -109,7 +109,7 @@ class KeyRequests(
                     keys.markRetiring(old.idHex)
                     record("rotate", laptop.name, old.label, "approved", "new key ${new.label}")
                     changed()
-                    reply(RotateResult.Rotated(new.keyInfo(), old.knownHosts.map { it.fingerprint }))
+                    reply(RotateResult.Rotated(new.keyInfo(), old.knownHosts.map { it.fingerprint }.distinct()))
                 } catch (e: Exception) {
                     Log.w(TAG, "rotation failed", e)
                     record("rotate", laptop.name, old.label, "error", e.message)

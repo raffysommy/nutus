@@ -117,14 +117,14 @@ class SshResponderJvmTest {
                     answer(crypto, done)
                 }
             },
-            remember = { _, host: SshHost, trust -> remembered += host.fingerprint to trust },
+            remember = { _, _, host: SshHost, trust -> remembered += host.fingerprint to trust },
             record = { events += it },
         )
 
-        fun sign(data: ByteArray, binds: List<SessionBind>, kind: PayloadKind = PayloadKind.Ssh, reported: List<ContextField> = emptyList(), via: Via = Via.BLE): SignResponse {
+        fun sign(data: ByteArray, binds: List<SessionBind>, kind: PayloadKind = PayloadKind.Ssh, reported: List<ContextField> = emptyList(), via: Via = Via.BLE, from: PairedLaptop = laptop): SignResponse {
             replies.clear()
             val req = SignRequest(key.id, Purpose.SshAuth, SignPayload(kind, data, null, null), 0u, binds, reported)
-            responder.request(laptop, req, via) { replies += it }
+            responder.request(from, req, via) { replies += it }
             return replies.single()
         }
 
@@ -437,6 +437,27 @@ class SshResponderJvmTest {
         val rig = Rig(key(known = listOf(known(hostB))), needsAuth = true)
         verifies(rig.sign(userauth(sidB), listOf(bind(hostB, sidB, false))), userauth(sidB))
         assertEquals(1, rig.asked.size)
+    }
+
+    @Test
+    fun knownHostsAndTrustArePerLaptop() {
+        val other = PairedLaptop(ByteArray(16) { 1 }, "other", Peer(ByteArray(32) { 2 }, ByteArray(1184)), ByteArray(32), 0)
+        val fromLaptop = KnownHost(sshFingerprint(hostBlob(hostB)), hostBlob(hostB), 1, true, laptop.fingerprint)
+        val rig = Rig(key(Protection.AppPolicy, known = listOf(fromLaptop)), sinceUnlock = null)
+        verifies(rig.sign(userauth(sidB), listOf(bind(hostB, sidB, false))), userauth(sidB))
+        assertTrue(rig.asked.isEmpty())
+        // Another laptop sees a new host and gets asked, even for a trusted one.
+        verifies(rig.sign(userauth(sidB), listOf(bind(hostB, sidB, false)), from = other), userauth(sidB))
+        assertTrue(rig.asked.single().newHost)
+
+        // Hosts from before per-laptop rules count for laptops paired by then only.
+        val legacy = known(hostB, trusted = true) // since 1
+        val late = PairedLaptop(ByteArray(16) { 3 }, "late", Peer(ByteArray(32) { 4 }, ByteArray(1184)), ByteArray(32), 2)
+        val old = Rig(key(Protection.AppPolicy, known = listOf(legacy)), sinceUnlock = null)
+        verifies(old.sign(userauth(sidB), listOf(bind(hostB, sidB, false))), userauth(sidB))
+        assertTrue(old.asked.isEmpty())
+        verifies(old.sign(userauth(sidB), listOf(bind(hostB, sidB, false)), from = late), userauth(sidB))
+        assertTrue(old.asked.single().newHost)
     }
 
     @Test

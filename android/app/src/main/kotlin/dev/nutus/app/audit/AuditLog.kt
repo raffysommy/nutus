@@ -24,6 +24,32 @@ class AuditLog(private val context: Context) {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.channel_activity), NotificationManager.IMPORTANCE_LOW),
         )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_PAIRING, context.getString(R.string.channel_pairing), NotificationManager.IMPORTANCE_DEFAULT),
+        )
+    }
+
+    /** A new laptop: logged, and a notification that stays until dismissed. */
+    @Synchronized
+    fun paired(laptop: String, fingerprint: String) {
+        append(
+            JSONObject()
+                .put("time", System.currentTimeMillis() / 1000)
+                .put("op", "pair")
+                .put("laptop", laptop)
+                .put("fingerprint", fingerprint)
+                .put("outcome", "approved"),
+        )
+        nm.notify(
+            "pair:$fingerprint",
+            NOTIFICATION_ID_PAIRING,
+            Notification.Builder(context, CHANNEL_PAIRING)
+                .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
+                .setContentTitle(context.getString(R.string.paired_title, laptop))
+                .setStyle(Notification.BigTextStyle().bigText(context.getString(R.string.paired_text, fingerprint)))
+                .setContentText(context.getString(R.string.paired_text, fingerprint))
+                .build(),
+        )
     }
 
     @Synchronized
@@ -150,6 +176,8 @@ class AuditLog(private val context: Context) {
     companion object {
         private const val CHANNEL = "activity"
         private const val NOTIFICATION_ID = 2
+        private const val NOTIFICATION_ID_PAIRING = 3
+        private const val CHANNEL_PAIRING = "pairing"
         private const val MAX_BYTES = 1_000_000L
     }
 }
