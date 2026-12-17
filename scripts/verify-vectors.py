@@ -105,7 +105,7 @@ TYPE_RULE = {
 }
 
 # Error vectors that are schema violations rather than encoding errors.
-SCHEMA_ERRORS = {"unknown-type", "unsupported-version", "wrong-length", "missing-field"}
+SCHEMA_ERRORS = {"unknown-type", "unsupported-version", "wrong-length", "missing-field", "out-of-range"}
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 

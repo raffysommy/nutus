@@ -938,6 +938,28 @@ pub fn generate_cbor() -> Result<CborFile> {
         "wrong-length",
     ));
 
+    let long_origin = raw_map(vec![
+        (0, int(1)),
+        (1, int(32)),
+        (2, ciborium::Value::Bytes(id("totp-request"))),
+        (3, int(TS)),
+        (
+            4,
+            raw_map(vec![
+                (0, ciborium::Value::Bytes(fixed_bytes("key/totp", ID_LEN))),
+                (
+                    1,
+                    ciborium::Value::Text(format!("https://{}.example", "a".repeat(505))),
+                ),
+            ]),
+        ),
+    ]);
+    vectors.push(err_vector(
+        "error/long-origin",
+        &value_to_bytes(&long_origin),
+        "out-of-range",
+    ));
+
     let no_payload = raw_map(vec![
         (0, int(1)),
         (1, int(18)),

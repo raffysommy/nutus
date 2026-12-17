@@ -126,9 +126,16 @@ revokes it.
 
 - **Rate limits:** at most 6 TOTP codes per account and hour and 200
   signatures per 10 minutes; anything above asks.
-- **Visibility:** every automatic approval posts a silent notification and
-  an audit log entry. The Home tab shows recent activity in words; *Export
+- **Visibility:** every automatic approval adds to one silent notification
+  that counts everything given since it was last dismissed and lists the
+  newest, so a later signature cannot hide an earlier one, and writes an
+  audit log entry. The Home tab shows recent activity in words; *Export
   log* saves the whole log as JSON.
+- **Log integrity:** strings a laptop chooses (origins, sites, reasons) are
+  logged capped at 256 characters without control characters, and a TOTP
+  origin is at most 512 bytes on the wire. When the log reaches 1 MB it
+  drops refusals first, then the oldest entries, and records that it did:
+  a flood of refused requests cannot erase what was signed.
 - **The prompt:** a high-priority notification with a full-screen intent,
   then `BiometricPrompt`. It shows the laptop, the operation and the key,
   with verified fields apart from fields the laptop reported.

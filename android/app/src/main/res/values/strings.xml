@@ -56,6 +56,18 @@
     <string name="approve">Approve</string>
     <string name="decline">Decline</string>
     <string name="totp_given_title">Code given for %1$s</string>
+    <plurals name="given_count">
+        <item quantity="one">%1$d code or signature given since %2$s</item>
+        <item quantity="other">%1$d codes and signatures given since %2$s</item>
+    </plurals>
+    <plurals name="given_more">
+        <item quantity="one">and %1$d more: see Recent activity</item>
+        <item quantity="other">and %1$d more: see Recent activity</item>
+    </plurals>
+    <plurals name="activity_trimmed">
+        <item quantity="one">Log full: %1$d older entry removed, refusals first</item>
+        <item quantity="other">Log full: %1$d older entries removed, refusals first</item>
+    </plurals>
     <string name="totp_given_text">To %1$s for %2$s</string>
     <string name="totp_scan">Scan QR code</string>
     <string name="totp_manual">Type a key</string>

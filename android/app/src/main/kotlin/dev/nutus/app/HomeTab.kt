@@ -28,6 +28,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -211,6 +212,7 @@ private fun ActivityRow(e: JSONObject) {
         "import" -> stringResource(R.string.activity_import, e.optString("key"))
         "rotate" -> stringResource(R.string.activity_rotate, e.optString("key"))
         "pair" -> stringResource(R.string.activity_pair)
+        "trimmed" -> pluralStringResource(R.plurals.activity_trimmed, e.optInt("dropped"), e.optInt("dropped"))
         "fido" -> when (e.optString("kind")) {
             "register" -> stringResource(R.string.activity_fido_register, e.optString("site"))
             "select" -> stringResource(R.string.activity_fido_select)
@@ -233,6 +235,10 @@ private fun ActivityRow(e: JSONObject) {
     val time = DateUtils.getRelativeTimeSpanString(e.optLong("time") * 1000).toString()
     Column {
         Text(what, style = MaterialTheme.typography.bodyLarge)
+        if (op == "trimmed") {
+            Text(time, style = MaterialTheme.typography.bodySmall)
+            return@Column
+        }
         Text(
             buildString {
                 append(outcomeText)

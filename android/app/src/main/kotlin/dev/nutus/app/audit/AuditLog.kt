@@ -6,19 +6,33 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import dev.nutus.app.R
+import dev.nutus.core.audit.LogLimits
 import dev.nutus.core.ssh.SshEvent
 import dev.nutus.core.totp.TotpEvent
+import android.text.format.DateFormat
+import java.util.Date
 import org.json.JSONArray
 import java.io.File
 import org.json.JSONObject
 
 /**
- * Every answered request, as JSON lines in app-private storage (export comes
- * with Phase 8), and a silent notification for each code given.
+ * Every answered request, as JSON lines in app-private storage, and one
+ * silent notification that counts every code and signature given since it
+ * was last dismissed, so a later one cannot hide an earlier one.
+ *
+ * Laptops choose some of what is logged (origins, sites, reasons): each
+ * string is capped and stripped of control characters, and when the log is
+ * full, refusals go before anything given, so a flood of refused requests
+ * cannot push out the record of what was signed.
  */
 class AuditLog(private val context: Context) {
     private val file = File(context.noBackupFilesDir, "audit.jsonl")
     private val nm = context.getSystemService(NotificationManager::class.java)
+
+    /** What the activity notification shows: the newest lines and a count. */
+    private val givenLines = ArrayDeque<String>()
+    private var givenCount = 0
+    private var givenSince = 0L
 
     init {
         nm.createNotificationChannel(
@@ -64,14 +78,9 @@ class AuditLog(private val context: Context) {
             .apply { e.reason?.let { put("reason", it) } }
         append(line)
         if (e.outcome == "automatic" || e.outcome == "approved") {
-            nm.notify(
-                NOTIFICATION_ID,
-                Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
-                    .setContentTitle(context.getString(R.string.totp_given_title, e.account))
-                    .setContentText(context.getString(R.string.totp_given_text, e.laptop, e.origin))
-                    .setAutoCancel(true)
-                    .build(),
+            given(
+                context.getString(R.string.totp_given_title, clean(e.account)),
+                context.getString(R.string.totp_given_text, clean(e.laptop), clean(e.origin)),
             )
         }
     }
@@ -93,28 +102,61 @@ class AuditLog(private val context: Context) {
                 },
         )
         if (e.outcome == "automatic" || e.outcome == "approved") {
-            nm.notify(
-                NOTIFICATION_ID,
-                Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
-                    .apply {
-                        if (e.namespace != null) {
-                            val title = when (e.namespace) {
-                                "openpgp" -> R.string.pgp_signed_title
-                                "pkcs11" -> R.string.pkcs11_signed_title
-                                else -> R.string.git_signed_title
-                            }
-                            setContentTitle(context.getString(title, e.key))
-                            setContentText(context.getString(R.string.git_signed_text, e.laptop))
-                        } else {
-                            setContentTitle(context.getString(R.string.ssh_signed_title, e.key))
-                            setContentText(context.getString(R.string.ssh_signed_text, e.laptop, e.host ?: context.getString(R.string.unknown_host_short)))
-                        }
-                    }
-                    .setAutoCancel(true)
-                    .build(),
-            )
+            if (e.namespace != null) {
+                val title = when (e.namespace) {
+                    "openpgp" -> R.string.pgp_signed_title
+                    "pkcs11" -> R.string.pkcs11_signed_title
+                    else -> R.string.git_signed_title
+                }
+                given(
+                    context.getString(title, clean(e.key)),
+                    context.getString(R.string.git_signed_text, clean(e.laptop)),
+                )
+            } else {
+                given(
+                    context.getString(R.string.ssh_signed_title, clean(e.key)),
+                    context.getString(R.string.ssh_signed_text, clean(e.laptop), e.host ?: context.getString(R.string.unknown_host_short)),
+                )
+            }
         }
+    }
+
+    /**
+     * Adds to the activity notification. While it is showing, it keeps
+     * counting; once dismissed, it starts again.
+     */
+    private fun given(title: String, text: String) {
+        val now = System.currentTimeMillis()
+        if (nm.activeNotifications.none { it.id == NOTIFICATION_ID && it.tag == null }) {
+            givenLines.clear()
+            givenCount = 0
+            givenSince = now
+        }
+        givenCount++
+        givenLines.addFirst("$title · $text")
+        while (givenLines.size > SHOWN_LINES) givenLines.removeLast()
+        val since = DateFormat.getTimeFormat(context).format(Date(givenSince))
+        val b = Notification.Builder(context, CHANNEL)
+            .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+        if (givenCount == 1) {
+            b.setContentTitle(title).setContentText(text)
+        } else {
+            val summary = context.resources.getQuantityString(R.plurals.given_count, givenCount, givenCount, since)
+            b.setContentTitle(summary)
+                .setContentText(givenLines.first())
+                .setNumber(givenCount)
+                .setStyle(
+                    Notification.InboxStyle().also { s ->
+                        givenLines.forEach { s.addLine(it) }
+                        if (givenCount > givenLines.size) {
+                            s.setSummaryText(context.resources.getQuantityString(R.plurals.given_more, givenCount - givenLines.size, givenCount - givenLines.size))
+                        }
+                    },
+                )
+        }
+        nm.notify(NOTIFICATION_ID, b.build())
     }
 
     /** Passkey registrations, sign-ins and refusals; silent probes are not logged. */
@@ -148,12 +190,21 @@ class AuditLog(private val context: Context) {
     }
 
     private fun append(line: JSONObject) {
-        if (file.length() > MAX_BYTES) {
-            // Keep the newer half.
-            val lines = file.readLines()
-            file.writeText(lines.drop(lines.size / 2).joinToString("\n", postfix = "\n"))
+        file.appendText(sanitize(line).toString() + "\n")
+        if (file.length() > MAX_BYTES) trim()
+    }
+
+    /** Brings the log down to half its limit, refusals first, and says so in the log. */
+    private fun trim() {
+        val (kept, dropped) = LogLimits.trim(file.readLines().filter { it.isNotBlank() }, MAX_BYTES / 2) { l ->
+            runCatching { JSONObject(l).optString("outcome") == "refused" }.getOrDefault(true)
         }
-        file.appendText(line.toString() + "\n")
+        val marker = JSONObject()
+            .put("time", System.currentTimeMillis() / 1000)
+            .put("op", "trimmed")
+            .put("dropped", dropped)
+            .put("outcome", "trimmed")
+        file.writeText((kept + marker.toString()).joinToString("\n", postfix = "\n"))
     }
 
     /** Every entry, oldest first, as one JSON array. */
@@ -179,5 +230,19 @@ class AuditLog(private val context: Context) {
         private const val NOTIFICATION_ID_PAIRING = 3
         private const val CHANNEL_PAIRING = "pairing"
         private const val MAX_BYTES = 1_000_000L
+        private const val SHOWN_LINES = 5
+
+        private fun clean(s: String) = LogLimits.clean(s)
+
+        /** Caps every string, also inside arrays. */
+        fun sanitize(o: JSONObject): JSONObject {
+            for (k in o.keys().asSequence().toList()) {
+                when (val v = o.get(k)) {
+                    is String -> o.put(k, clean(v))
+                    is JSONArray -> for (i in 0 until v.length()) (v.opt(i) as? String)?.let { v.put(i, clean(it)) }
+                }
+            }
+            return o
+        }
     }
 }
