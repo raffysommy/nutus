@@ -368,6 +368,7 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
                         kind: PayloadKind::Ssh,
                         data: fixed_bytes("ssh-userauth-data", 120),
                         hash_alg: None,
+                        hash_state: None,
                     },
                     flags: 0,
                     session_binds: vec![
@@ -408,6 +409,7 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
                         kind: PayloadKind::Ssh,
                         data: fixed_bytes("ssh-userauth-data/rsa", 64),
                         hash_alg: None,
+                        hash_state: None,
                     },
                     flags: 4,
                     session_binds: vec![],
@@ -426,6 +428,7 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
                         kind: PayloadKind::Sshsig,
                         data: [b"SSHSIG".as_slice(), &fixed_bytes("sshsig-rest", 70)].concat(),
                         hash_alg: None,
+                        hash_state: None,
                     },
                     flags: 0,
                     session_binds: vec![],
@@ -447,10 +450,45 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
                         kind: PayloadKind::OpenPgp,
                         data: fixed_bytes("openpgp-digest", 32),
                         hash_alg: Some("sha256".into()),
+                        hash_state: None,
                     },
                     flags: 0,
                     session_binds: vec![],
                     reported: vec![],
+                }),
+            ),
+        ),
+        (
+            "sign-request/openpgp-v4",
+            env(
+                "sign-request/openpgp-v4",
+                Message::SignRequest(SignRequest {
+                    key_id: key("key/pgp"),
+                    purpose: Purpose::OpenPgp,
+                    payload: SignPayload {
+                        kind: PayloadKind::OpenPgpV4,
+                        // Binary signature, ECDSA, SHA-256, a creation time
+                        // and an issuer fingerprint subpacket.
+                        data: [
+                            &[4u8, 0x00, 19, 8, 0, 29, 5, 2][..],
+                            &[0x65, 0x53, 0xf1, 0x00],
+                            &[22, 33, 4],
+                            &fixed_bytes("openpgp-fingerprint", 20),
+                        ]
+                        .concat(),
+                        hash_alg: Some("sha256".into()),
+                        hash_state: Some(HashState {
+                            state: fixed_bytes("openpgp-state", 32),
+                            hashed: 192,
+                            tail: fixed_bytes("openpgp-tail", 27),
+                        }),
+                    },
+                    flags: 0,
+                    session_binds: vec![],
+                    reported: vec![ContextField {
+                        name: "client".into(),
+                        value: "nutus-gpg".into(),
+                    }],
                 }),
             ),
         ),
@@ -465,6 +503,7 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
                         kind: PayloadKind::Pkcs11,
                         data: fixed_bytes("pkcs11-digest", 48),
                         hash_alg: Some("sha384".into()),
+                        hash_state: None,
                     },
                     flags: 0,
                     session_binds: vec![],
@@ -2068,7 +2107,11 @@ pub struct PgpSigVector {
     pub data: String,
     pub created: u32,
     pub hash: String,
-    /// What the laptop sends in `sign-payload` key 1.
+    /// What the laptop sends: `sign-payload` key 1 (the v4 hashed part,
+    /// whose second byte is the signature type) and key 3.
+    pub hashed_part: String,
+    pub hash_state: HashState,
+    /// The digest the phone computes from them.
     pub digest: String,
     /// What the phone signs (`sign_input`).
     pub sign_input: String,
@@ -2082,6 +2125,8 @@ pub struct PgpCertVector {
     pub key: String,
     pub user_id: String,
     pub created: u32,
+    pub hashed_part: String,
+    pub hash_state: HashState,
     pub digest: String,
     pub raw: String,
     pub armored: String,
@@ -2349,9 +2394,18 @@ signed through the phone
         });
         let user_id = format!("nutus {name} <{name}@nutus.invalid>");
         let c = SigBuilder::certification(key, PGP_CERT_CREATED);
+        let req = c.request_user_id(key, &user_id).map_err(pgp_err(name))?;
         let digest = c.digest_user_id(key, &user_id).map_err(pgp_err(name))?;
-        let input =
-            openpgp::sign_input(alg.clone(), c.hash().name(), &digest).map_err(pgp_err(name))?;
+        let phone =
+            openpgp::v4_sign_input(alg.clone(), c.hash().name(), &req.hashed_part, &req.state)
+                .map_err(pgp_err(name))?;
+        if phone.digest != digest || phone.sig_type != openpgp::SIG_POSITIVE_CERTIFICATION {
+            return Err(fail(
+                name,
+                "the phone computes another certification digest",
+            ));
+        }
+        let input = phone.input;
         let raw = pgp_test_sign(alg, pkcs8, &input)?;
         if !openpgp::verify_raw(alg, &i.public_key, &input, &raw) {
             return Err(fail(name, "certification does not verify"));
@@ -2361,6 +2415,8 @@ signed through the phone
             key: name.clone(),
             user_id: user_id.clone(),
             created: PGP_CERT_CREATED,
+            hashed_part: hex::encode(&req.hashed_part),
+            hash_state: req.state,
             digest: hex::encode(&digest),
             raw: hex::encode(&raw),
             armored: openpgp::armor(
@@ -2369,9 +2425,15 @@ signed through the phone
             ),
         });
         let b = SigBuilder::binary(key, PGP_SIG_CREATED);
+        let req = b.request_document(&data).map_err(pgp_err(name))?;
         let digest = b.digest_document(&data).map_err(pgp_err(name))?;
-        let input =
-            openpgp::sign_input(alg.clone(), b.hash().name(), &digest).map_err(pgp_err(name))?;
+        let phone =
+            openpgp::v4_sign_input(alg.clone(), b.hash().name(), &req.hashed_part, &req.state)
+                .map_err(pgp_err(name))?;
+        if phone.digest != digest || phone.sig_type != openpgp::SIG_BINARY {
+            return Err(fail(name, "the phone computes another signature digest"));
+        }
+        let input = phone.input;
         let raw = pgp_test_sign(alg, pkcs8, &input)?;
         if !openpgp::verify_raw(alg, &i.public_key, &input, &raw) {
             return Err(fail(name, "signature does not verify"));
@@ -2381,6 +2443,8 @@ signed through the phone
             data: hex::encode(&data),
             created: PGP_SIG_CREATED,
             hash: b.hash().name().into(),
+            hashed_part: hex::encode(&req.hashed_part),
+            hash_state: req.state,
             digest: hex::encode(&digest),
             sign_input: hex::encode(&input),
             raw: hex::encode(&raw),
@@ -2431,8 +2495,8 @@ signed through the phone
         format: 1,
         description: "OpenPGP (docs/design/features.md, OpenPGP signatures): v4 public keys \
                       made from phone keys, detached binary signatures and self-certifications \
-                      (digest sent to the phone, what the phone signs, its raw signature, the \
-                      armoured result), refused sign inputs, and secret keys exported by GnuPG \
+                      (the hashed part and paused hash sent to the phone, the digest it \
+                      computes, what it signs, its raw signature, the armoured result), refused sign inputs, and secret keys exported by GnuPG \
                       turned into the PKCS#8 that ImportKey carries."
             .into(),
         keys: key_vectors,

@@ -138,13 +138,16 @@ class Approvals(private val context: Context) : Approver, SshApprover, FidoAppro
                 else -> c.getString(R.string.approve_git_text, view.laptop, namespace)
             },
             laptop = view.laptop,
+            // PKCS#11: the phone gets a bare digest, so its hash is a claim.
             verified = listOfNotNull(
                 namespace?.let { c.getString(R.string.field_namespace) to it },
-                c.getString(R.string.field_hash) to view.hashAlg,
+                view.signatureType?.let { c.getString(R.string.field_signature_type) to it },
+                if (pkcs11) null else c.getString(R.string.field_hash) to view.hashAlg,
             ),
-            reported = view.reported.map { it.name to it.value },
+            reported = (if (pkcs11) listOf(c.getString(R.string.field_hash) to view.hashAlg) else emptyList()) +
+                view.reported.map { it.name to it.value },
             why = view.why,
-            warning = null,
+            warning = if (view.keyChange) c.getString(R.string.warn_pgp_key_change, view.signatureType) else null,
             canTrust = false,
             crypto = crypto,
         ) { ok, _, authenticated -> done(ok, if (ok == true) SshApproval(false, authenticated) else null) }

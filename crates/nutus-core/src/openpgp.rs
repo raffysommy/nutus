@@ -4,9 +4,14 @@
 //! the laptop computes and the phone signs, certificates, ASCII armour and,
 //! with the `openpgp-secret` feature, reading `gpg --export-secret-keys`.
 //!
-//! The phone sees only a digest ([`sign_input`]); it is the key's `openpgp`
-//! purpose, checked on the phone, that stops the digest from being anything
-//! but an OpenPGP signature.
+//! The phone does not take a bare digest: one digest is indistinguishable
+//! from another, and a key that signs "a commit" could as well sign a
+//! subkey binding, a certification or a revocation. The laptop sends the
+//! hash of the signed data paused before the signature's hashed part
+//! ([`PrefixHasher`]), and the hashed part itself; the phone parses the
+//! hashed part (version, signature type, algorithms), finishes the hash and
+//! signs ([`v4_sign_input`]). Policy then treats document signatures and
+//! everything else differently.
 
 use p256::pkcs8::SubjectPublicKeyInfoRef;
 use p256::pkcs8::der::Decode;
@@ -14,7 +19,7 @@ use rsa::pkcs1::DecodeRsaPublicKey;
 use rsa::traits::PublicKeyParts;
 use sha2::Digest;
 
-use crate::msg::Alg;
+use crate::msg::{Alg, HashState};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
@@ -195,6 +200,302 @@ pub fn sign_input(alg: Alg, hash: &str, digest: &[u8]) -> Result<Vec<u8>, OpenPg
         Alg::Rsa => [want.digest_info(), digest].concat(),
         _ => digest.to_vec(),
     })
+}
+
+// --- Hashing split between laptop and phone -----------------------------
+
+const SHA256_IV: [u32; 8] = [
+    0x6a09_e667,
+    0xbb67_ae85,
+    0x3c6e_f372,
+    0xa54f_f53a,
+    0x510e_527f,
+    0x9b05_688c,
+    0x1f83_d9ab,
+    0x5be0_cd19,
+];
+const SHA384_IV: [u64; 8] = [
+    0xcbbb_9d5d_c105_9ed8,
+    0x629a_292a_367c_d507,
+    0x9159_015a_3070_dd17,
+    0x152f_ecd8_f70e_5939,
+    0x6733_2667_ffc0_0b31,
+    0x8eb4_4a87_6858_1511,
+    0xdb0c_2e0d_64f9_8fa7,
+    0x47b5_481d_befa_4fa4,
+];
+const SHA512_IV: [u64; 8] = [
+    0x6a09_e667_f3bc_c908,
+    0xbb67_ae85_84ca_a73b,
+    0x3c6e_f372_fe94_f82b,
+    0xa54f_f53a_5f1d_36f1,
+    0x510e_527f_ade6_82d1,
+    0x9b05_688c_2b3e_6c1f,
+    0x1f83_d9ab_fb41_bd6b,
+    0x5be0_cd19_137e_2179,
+];
+
+impl HashAlg {
+    fn block_len(self) -> usize {
+        match self {
+            Self::Sha256 => 64,
+            Self::Sha384 | Self::Sha512 => 128,
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [Self::Sha256, Self::Sha384, Self::Sha512]
+            .into_iter()
+            .find(|h| h.name() == name)
+    }
+}
+
+/// The SHA-2 chaining value.
+#[derive(Clone)]
+enum Chain {
+    S256([u32; 8]),
+    S512([u64; 8]),
+}
+
+impl Chain {
+    fn initial(hash: HashAlg) -> Self {
+        match hash {
+            HashAlg::Sha256 => Self::S256(SHA256_IV),
+            HashAlg::Sha384 => Self::S512(SHA384_IV),
+            HashAlg::Sha512 => Self::S512(SHA512_IV),
+        }
+    }
+
+    fn from_bytes(hash: HashAlg, b: &[u8]) -> Option<Self> {
+        match hash {
+            HashAlg::Sha256 => {
+                let mut w = [0u32; 8];
+                if b.len() != 32 {
+                    return None;
+                }
+                for (i, c) in b.chunks_exact(4).enumerate() {
+                    w[i] = u32::from_be_bytes(c.try_into().ok()?);
+                }
+                Some(Self::S256(w))
+            }
+            HashAlg::Sha384 | HashAlg::Sha512 => {
+                let mut w = [0u64; 8];
+                if b.len() != 64 {
+                    return None;
+                }
+                for (i, c) in b.chunks_exact(8).enumerate() {
+                    w[i] = u64::from_be_bytes(c.try_into().ok()?);
+                }
+                Some(Self::S512(w))
+            }
+        }
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::S256(w) => w.iter().flat_map(|x| x.to_be_bytes()).collect(),
+            Self::S512(w) => w.iter().flat_map(|x| x.to_be_bytes()).collect(),
+        }
+    }
+
+    /// Compresses whole blocks.
+    fn compress(&mut self, blocks: &[u8]) {
+        match self {
+            Self::S256(w) => {
+                let b: Vec<[u8; 64]> = blocks
+                    .chunks_exact(64)
+                    .map(|c| c.try_into().unwrap_or([0; 64]))
+                    .collect();
+                sha2::block_api::compress256(w, &b);
+            }
+            Self::S512(w) => {
+                let b: Vec<[u8; 128]> = blocks
+                    .chunks_exact(128)
+                    .map(|c| c.try_into().unwrap_or([0; 128]))
+                    .collect();
+                sha2::block_api::compress512(w, &b);
+            }
+        }
+    }
+}
+
+/// Hashes the signed data on the laptop and stops before the signature's
+/// hashed part, so the phone can finish the hash itself.
+#[derive(Clone)]
+pub struct PrefixHasher {
+    hash: HashAlg,
+    chain: Chain,
+    hashed: u64,
+    tail: Vec<u8>,
+}
+
+impl std::fmt::Debug for PrefixHasher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrefixHasher")
+            .field("hash", &self.hash)
+            .field("hashed", &self.hashed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PrefixHasher {
+    #[must_use]
+    pub fn new(hash: HashAlg) -> Self {
+        Self {
+            hash,
+            chain: Chain::initial(hash),
+            hashed: 0,
+            tail: Vec::new(),
+        }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        let block = self.hash.block_len();
+        self.tail.extend_from_slice(data);
+        let whole = self.tail.len() / block * block;
+        if whole > 0 {
+            self.chain.compress(&self.tail[..whole]);
+            self.hashed += whole as u64;
+            self.tail.drain(..whole);
+        }
+    }
+
+    /// What goes into `sign-payload` key 3.
+    #[must_use]
+    pub fn state(&self) -> HashState {
+        HashState {
+            state: self.chain.to_bytes(),
+            hashed: self.hashed,
+            tail: self.tail.clone(),
+        }
+    }
+}
+
+/// Finishes a paused hash over `rest`: the standard SHA-2 padding over the
+/// whole length.
+///
+/// # Errors
+/// The state does not fit the hash (wrong length, a partial block counted,
+/// a tail of a block or more).
+pub fn finish_hash(hash: HashAlg, s: &HashState, rest: &[u8]) -> Result<Vec<u8>, OpenPgpError> {
+    let block = hash.block_len();
+    let bad = |why: &str| OpenPgpError::BadDigest(format!("hash state: {why}"));
+    let mut chain = Chain::from_bytes(hash, &s.state).ok_or_else(|| bad("wrong length"))?;
+    if !s.hashed.is_multiple_of(block as u64) {
+        return Err(bad("not whole blocks"));
+    }
+    if s.tail.len() >= block {
+        return Err(bad("tail of a block or more"));
+    }
+    let total = u128::from(s.hashed) + s.tail.len() as u128 + rest.len() as u128;
+    if total >= 1u128 << 61 {
+        return Err(bad("too long"));
+    }
+    let mut buf = [s.tail.as_slice(), rest].concat();
+    let len_bytes = if block == 64 { 8 } else { 16 };
+    buf.push(0x80);
+    while (buf.len() + len_bytes) % block != 0 {
+        buf.push(0);
+    }
+    let bits = total * 8;
+    if len_bytes == 8 {
+        buf.extend_from_slice(&(bits as u64).to_be_bytes());
+    } else {
+        buf.extend_from_slice(&bits.to_be_bytes());
+    }
+    chain.compress(&buf);
+    let mut out = chain.to_bytes();
+    out.truncate(hash.digest_len());
+    Ok(out)
+}
+
+/// What the phone signs for an `openpgp-v4` request, and what it signs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct V4SignInput {
+    /// For the Keystore: as [`sign_input`].
+    pub input: Vec<u8>,
+    /// The digest (its first two bytes go into the signature packet).
+    pub digest: Vec<u8>,
+    /// The signature type from the hashed part (RFC 9580, 5.2.1).
+    pub sig_type: u8,
+}
+
+/// The phone's side of an `openpgp-v4` request: parses the v4 hashed part
+/// (version 4, the key's algorithm and hash, the subpacket length), appends
+/// the v4 trailer, finishes the hash from the laptop's state and returns
+/// what to sign together with the signature type.
+///
+/// # Errors
+/// The hashed part is not a v4 hashed part for this key, or the hash state
+/// is malformed.
+pub fn v4_sign_input(
+    alg: Alg,
+    hash: &str,
+    hashed_part: &[u8],
+    state: &HashState,
+) -> Result<V4SignInput, OpenPgpError> {
+    let want = hash_for(&alg);
+    if HashAlg::from_name(hash) != Some(want) {
+        return Err(OpenPgpError::BadDigest(format!(
+            "expected {}, got {hash}",
+            want.name()
+        )));
+    }
+    let pk_algo = match alg {
+        Alg::Rsa => PK_RSA,
+        Alg::Ed25519 => PK_EDDSA,
+        Alg::EcdsaP256 | Alg::EcdsaP384 | Alg::EcdsaP521 => PK_ECDSA,
+        _ => return Err(OpenPgpError::Unsupported(format!("{alg:?}"))),
+    };
+    let bad = |why: &str| OpenPgpError::Packet(format!("hashed part: {why}"));
+    let &[version, sig_type, algo, hash_id, l0, l1, ..] = hashed_part else {
+        return Err(bad("too short"));
+    };
+    if version != 4 {
+        return Err(bad("not version 4"));
+    }
+    if algo != pk_algo || hash_id != want.id() {
+        return Err(bad("not this key's algorithm and hash"));
+    }
+    if usize::from(u16::from_be_bytes([l0, l1])) != hashed_part.len() - 6 {
+        return Err(bad("subpacket length"));
+    }
+    let len = u32::try_from(hashed_part.len()).map_err(|_| bad("too long"))?;
+    let rest = [hashed_part, &[4, 0xff], &len.to_be_bytes()].concat();
+    let digest = finish_hash(want, state, &rest)?;
+    Ok(V4SignInput {
+        input: sign_input(alg, hash, &digest)?,
+        digest,
+        sig_type,
+    })
+}
+
+/// Signature types that only sign data (a binary or text document): the
+/// ones Git asks for. Everything else changes or vouches for keys.
+#[must_use]
+pub fn is_document_signature(sig_type: u8) -> bool {
+    matches!(sig_type, SIG_BINARY | SIG_TEXT)
+}
+
+/// A short name for a signature type, for the approval screen.
+#[must_use]
+pub fn signature_type_name(sig_type: u8) -> String {
+    match sig_type {
+        0x00 => "binary document".into(),
+        0x01 => "text document".into(),
+        0x02 => "standalone".into(),
+        0x10..=0x13 => "certification of a user ID".into(),
+        0x18 => "subkey binding".into(),
+        0x19 => "primary key binding".into(),
+        0x1f => "direct key".into(),
+        0x20 => "key revocation".into(),
+        0x28 => "subkey revocation".into(),
+        0x30 => "certification revocation".into(),
+        0x40 => "timestamp".into(),
+        0x50 => "third-party confirmation".into(),
+        t => format!("type 0x{t:02x}"),
+    }
 }
 
 /// Checks the phone's raw signature over [`sign_input`] against the key's
@@ -407,6 +708,7 @@ fn v4_fingerprint(body: &[u8]) -> [u8; 20] {
 
 /// Signature types used here (RFC 9580, 5.2.1).
 pub const SIG_BINARY: u8 = 0x00;
+pub const SIG_TEXT: u8 = 0x01;
 pub const SIG_POSITIVE_CERTIFICATION: u8 = 0x13;
 
 /// A v4 signature before the phone has signed it: everything that goes into
@@ -473,6 +775,69 @@ impl SigBuilder {
         Ok(out)
     }
 
+    /// What the laptop sends for this signature over `prefix` (the signed
+    /// data): the hashed part, the paused hash, and the digest the phone
+    /// will compute.
+    ///
+    /// # Errors
+    /// The hashed area is too long.
+    pub fn request(&self, prefix: &[&[u8]]) -> Result<PgpRequest, OpenPgpError> {
+        let hashed_part = self.hashed_part()?;
+        let mut h = PrefixHasher::new(self.hash);
+        for p in prefix {
+            h.update(p);
+        }
+        let state = h.state();
+        let len = u32::try_from(hashed_part.len())
+            .map_err(|_| OpenPgpError::Packet("hashed part too long".into()))?;
+        let digest = finish_hash(
+            self.hash,
+            &state,
+            &[hashed_part.as_slice(), &[4, 0xff], &len.to_be_bytes()].concat(),
+        )?;
+        Ok(PgpRequest {
+            hashed_part,
+            state,
+            digest,
+        })
+    }
+
+    /// [`Self::request`] for a document.
+    ///
+    /// # Errors
+    /// As [`Self::request`].
+    pub fn request_document(&self, data: &[u8]) -> Result<PgpRequest, OpenPgpError> {
+        self.request(&[data])
+    }
+
+    /// [`Self::request`] for a certification of `user_id` on `key`.
+    ///
+    /// # Errors
+    /// The user ID is too long.
+    pub fn request_user_id(
+        &self,
+        key: &PublicKey,
+        user_id: &str,
+    ) -> Result<PgpRequest, OpenPgpError> {
+        let (klen, ulen) = Self::user_id_lens(key, user_id)?;
+        self.request(&[
+            &[0x99],
+            &klen,
+            &key.body,
+            &[0xb4],
+            &ulen,
+            user_id.as_bytes(),
+        ])
+    }
+
+    fn user_id_lens(key: &PublicKey, user_id: &str) -> Result<([u8; 2], [u8; 4]), OpenPgpError> {
+        let klen = len16(key.body.len())?;
+        let ulen = u32::try_from(user_id.len())
+            .map_err(|_| OpenPgpError::Packet("user ID too long".into()))?
+            .to_be_bytes();
+        Ok((klen, ulen))
+    }
+
     fn digest_of(&self, prefix: &[&[u8]]) -> Result<Vec<u8>, OpenPgpError> {
         let part = self.hashed_part()?;
         let mut h = self.hash.hasher();
@@ -498,12 +863,15 @@ impl SigBuilder {
     /// # Errors
     /// The user ID is too long.
     pub fn digest_user_id(&self, key: &PublicKey, user_id: &str) -> Result<Vec<u8>, OpenPgpError> {
-        let uid = user_id.as_bytes();
-        let klen = len16(key.body.len())?;
-        let ulen = u32::try_from(uid.len())
-            .map_err(|_| OpenPgpError::Packet("user ID too long".into()))?
-            .to_be_bytes();
-        self.digest_of(&[&[0x99], &klen, &key.body, &[0xb4], &ulen, uid])
+        let (klen, ulen) = Self::user_id_lens(key, user_id)?;
+        self.digest_of(&[
+            &[0x99],
+            &klen,
+            &key.body,
+            &[0xb4],
+            &ulen,
+            user_id.as_bytes(),
+        ])
     }
 
     /// The signature packet (tag 2) from the digest and the phone's raw
@@ -542,6 +910,17 @@ impl SigBuilder {
         }
         Ok(packet(2, &body))
     }
+}
+
+/// What the laptop sends for one OpenPGP signature (`openpgp-v4`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PgpRequest {
+    /// Version through hashed subpackets: `sign-payload` key 1.
+    pub hashed_part: Vec<u8>,
+    /// The signed data's hash, paused: `sign-payload` key 3.
+    pub state: HashState,
+    /// The digest the phone will sign.
+    pub digest: Vec<u8>,
 }
 
 /// r and s from a DER ECDSA signature.
@@ -1240,6 +1619,84 @@ mod secret {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+
+    #[test]
+    fn paused_hash_matches_sha2() {
+        for hash in [HashAlg::Sha256, HashAlg::Sha384, HashAlg::Sha512] {
+            for n in [0usize, 1, 55, 56, 63, 64, 65, 111, 112, 127, 128, 129, 300] {
+                let data: Vec<u8> = (0..n).map(|i| (i * 7 + 3) as u8).collect();
+                for split in [0, n / 3, n] {
+                    let mut h = PrefixHasher::new(hash);
+                    h.update(&data[..split / 2]);
+                    h.update(&data[split / 2..split]);
+                    let got = finish_hash(hash, &h.state(), &data[split..]).unwrap();
+                    let mut want = hash.hasher();
+                    want.update(&data);
+                    assert_eq!(got, want.finish(), "{} {n} {split}", hash.name());
+                }
+            }
+        }
+        let bad = |state: Vec<u8>, hashed: u64, tail: Vec<u8>| {
+            finish_hash(
+                HashAlg::Sha256,
+                &HashState {
+                    state,
+                    hashed,
+                    tail,
+                },
+                b"",
+            )
+            .is_err()
+        };
+        assert!(bad(vec![0; 31], 0, vec![]));
+        assert!(bad(vec![0; 32], 63, vec![]));
+        assert!(bad(vec![0; 32], 0, vec![0; 64]));
+        assert!(bad(vec![0; 64], 0, vec![]));
+    }
+
+    #[test]
+    fn phone_reads_the_signature_type() {
+        let alg = Alg::EcdsaP256;
+        let spki = p256::SecretKey::from_slice(&[7; 32])
+            .unwrap()
+            .public_key()
+            .to_public_key_der()
+            .unwrap();
+        let key = PublicKey::from_spki(alg.clone(), spki.as_bytes(), 1_700_000_000).unwrap();
+        let doc = SigBuilder::binary(&key, 1_700_000_100);
+        let r = doc.request_document(b"a commit").unwrap();
+        assert_eq!(r.digest, doc.digest_document(b"a commit").unwrap());
+        let got = v4_sign_input(alg.clone(), "sha256", &r.hashed_part, &r.state).unwrap();
+        assert_eq!(got.sig_type, SIG_BINARY);
+        assert_eq!(got.digest, r.digest);
+        assert!(is_document_signature(got.sig_type));
+
+        let cert = SigBuilder::certification(&key, 1_700_000_100);
+        let r = cert.request_user_id(&key, "a <a@example.org>").unwrap();
+        assert_eq!(
+            r.digest,
+            cert.digest_user_id(&key, "a <a@example.org>").unwrap()
+        );
+        let got = v4_sign_input(alg.clone(), "sha256", &r.hashed_part, &r.state).unwrap();
+        assert_eq!(got.sig_type, SIG_POSITIVE_CERTIFICATION);
+        assert!(!is_document_signature(got.sig_type));
+        assert_eq!(signature_type_name(0x18), "subkey binding");
+
+        // Malformed hashed parts are refused.
+        let refuse = |part: &[u8]| v4_sign_input(alg.clone(), "sha256", part, &r.state).is_err();
+        let mut v5 = r.hashed_part.clone();
+        v5[0] = 5;
+        assert!(refuse(&v5));
+        let mut rsa = r.hashed_part.clone();
+        rsa[2] = PK_RSA;
+        assert!(refuse(&rsa));
+        let mut sha512 = r.hashed_part.clone();
+        sha512[3] = HashAlg::Sha512.id();
+        assert!(refuse(&sha512));
+        assert!(refuse(&r.hashed_part[..r.hashed_part.len() - 1]));
+        assert!(refuse(&r.hashed_part[..5]));
+        assert!(v4_sign_input(alg, "sha512", &r.hashed_part, &r.state).is_err());
+    }
     use super::*;
     use p256::pkcs8::EncodePublicKey;
 

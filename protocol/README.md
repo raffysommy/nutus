@@ -14,7 +14,7 @@ phone exchange. Code follows it, not the other way round.
 | `vectors/handshake-oneway.json` | ntfy request and response: `Noise_Kpsk0` + ML-KEM-768 |
 | `vectors/ntfy.json` | ntfy: `req` and `resp` topic names, freshness and replay decisions, endpoint and attachment URL checks |
 | `vectors/import.json` | Imported keys: PKCS#8 → algorithm and public key, refused keys, wrapped Ed25519 signatures |
-| `vectors/openpgp.json` | OpenPGP: v4 keys from phone keys, detached signatures and self-certifications (digest, phone input, raw signature, armour), GnuPG secret key exports → PKCS#8; checked against GnuPG |
+| `vectors/openpgp.json` | OpenPGP: v4 keys from phone keys, detached signatures and self-certifications (hashed part and paused hash sent to the phone, the digest it finishes, phone input, raw signature, armour), GnuPG secret key exports → PKCS#8; checked against GnuPG |
 | `vectors/ble.json` | BLE link layer: fragmentation, reassembly errors, advertising tags (`ble.md`) |
 | `vectors/totp.json` | TOTP: HMAC and truncation (RFC 4226/6238), code timing, `otpauth` URIs, origin normalisation |
 | `vectors/ssh.json` | SSH (`ssh.md`): keys from SubjectPublicKeyInfo, fingerprints, Keystore signatures in SSH form, `session-bind` verification, user-authentication checks |

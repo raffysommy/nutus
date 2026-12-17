@@ -10,9 +10,9 @@
 use ciborium::value::Value;
 
 use super::types::{
-    Alg, ContextField, CtapRequest, CtapResponse, Envelope, Failure, FailureStatus, Hello,
-    HelloAck, ID_LEN, ImportKey, ImportResult, KeyInfo, KeyOrigin, Keys, LINK_KEY_LEN, ListKeys,
-    Message, PROTOCOL_VERSION, PairConfirm, PayloadKind, Protection, Purpose, RotateKey,
+    Alg, ContextField, CtapRequest, CtapResponse, Envelope, Failure, FailureStatus, HashState,
+    Hello, HelloAck, ID_LEN, ImportKey, ImportResult, KeyInfo, KeyOrigin, Keys, LINK_KEY_LEN,
+    ListKeys, Message, PROTOCOL_VERSION, PairConfirm, PayloadKind, Protection, Purpose, RotateKey,
     RotateResult, SessionBind, SignPayload, SignRequest, SignResponse, Storage, TotpRequest,
     TotpResponse,
 };
@@ -754,6 +754,11 @@ fn encode_sign_request(s: &SignRequest) -> Result<Value> {
     if let Some(h) = &s.payload.hash_alg {
         p.text(2, h);
     }
+    if let Some(h) = &s.payload.hash_state {
+        let mut hm = MapWriter::new();
+        hm.bytes(0, &h.state).uint(1, h.hashed).bytes(2, &h.tail);
+        p.put(3, hm.finish());
+    }
     let mut m = MapWriter::new();
     m.bytes(0, &s.key_id)
         .text(1, s.purpose.as_str())
@@ -805,6 +810,17 @@ fn decode_sign_request(body: &Value) -> Result<SignRequest> {
         kind: PayloadKind::from_text(&p.text(0)?),
         data: p.bytes(1)?,
         hash_alg: p.opt_text(2)?,
+        hash_state: match p.get(3) {
+            None => None,
+            Some(v) => {
+                let h = MapReader::new("sign-request.2.3", v)?;
+                Some(HashState {
+                    state: h.bytes(0)?,
+                    hashed: h.uint(1)?,
+                    tail: h.bytes(2)?,
+                })
+            }
+        },
     };
     let flags = match r.opt_uint(3)? {
         None => 0,

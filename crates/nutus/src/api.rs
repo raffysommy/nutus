@@ -78,15 +78,19 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
-    /// An OpenPGP signature over a digest the caller computed (`nutus-gpg`):
-    /// the phone's raw signature. Works over ntfy like Git signing.
+    /// A v4 OpenPGP signature (`nutus-gpg`): the caller hashes the signed
+    /// data and stops before the signature's hashed part; the phone reads
+    /// the hashed part, finishes the hash and returns its raw signature.
+    /// Works over ntfy like Git signing.
     PgpSign {
         /// Hex key id.
         key: String,
-        /// Hex digest.
-        digest: String,
+        /// Hex v4 hashed part: version through hashed subpackets.
+        hashed_part: String,
         /// `sha256`, `sha384` or `sha512`.
         hash: String,
+        /// The signed data's hash, paused before the hashed part.
+        state: nutus_core::msg::HashState,
         /// Context shown on the phone as reported by the laptop.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         context: Vec<(String, String)>,
@@ -336,16 +340,39 @@ async fn connection(
             Ok(Request::Rotate { key, alg, label }) => rotate(&commands, &key, alg, label).await,
             Ok(Request::PgpSign {
                 key,
-                digest,
+                hashed_part,
                 hash,
+                state,
                 context,
-            }) => digest_sign(&commands, Purpose::OpenPgp, &key, &digest, hash, context).await,
+            }) => {
+                digest_sign(
+                    &commands,
+                    Purpose::OpenPgp,
+                    &key,
+                    &hashed_part,
+                    hash,
+                    Some(state),
+                    context,
+                )
+                .await
+            }
             Ok(Request::Pkcs11Sign {
                 key,
                 digest,
                 hash,
                 context,
-            }) => digest_sign(&commands, Purpose::Pkcs11, &key, &digest, hash, context).await,
+            }) => {
+                digest_sign(
+                    &commands,
+                    Purpose::Pkcs11,
+                    &key,
+                    &digest,
+                    hash,
+                    None,
+                    context,
+                )
+                .await
+            }
             Ok(Request::TotpAccounts) => match totp_accounts(&commands).await {
                 Ok(a) => Response {
                     ok: true,
@@ -457,22 +484,24 @@ async fn import(
     }
 }
 
-/// A signature over a digest the caller computed: `openpgp` or `pkcs11`.
+/// A signature over data the caller hashed: `openpgp` (a v4 hashed part
+/// and the paused hash) or `pkcs11` (a digest).
 async fn digest_sign(
     commands: &mpsc::Sender<Command>,
     purpose: Purpose,
     key: &str,
     digest: &str,
     hash: String,
+    hash_state: Option<nutus_core::msg::HashState>,
     context: Vec<(String, String)>,
 ) -> Response {
     let (Ok(key_id), Ok(digest)) = (hex::decode(key), hex::decode(digest)) else {
-        return Response::err("bad request: key and digest are hex");
+        return Response::err("bad request: key and data are hex");
     };
     let kind = if purpose == Purpose::Pkcs11 {
         PayloadKind::Pkcs11
     } else {
-        PayloadKind::OpenPgp
+        PayloadKind::OpenPgpV4
     };
     let msg = Message::SignRequest(SignRequest {
         key_id,
@@ -481,6 +510,7 @@ async fn digest_sign(
             kind,
             data: digest,
             hash_alg: Some(hash),
+            hash_state,
         },
         flags: 0,
         session_binds: Vec::new(),

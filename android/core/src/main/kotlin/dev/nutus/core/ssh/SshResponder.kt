@@ -4,7 +4,8 @@ package dev.nutus.core.ssh
 import dev.nutus.core.NutusException
 import dev.nutus.core.SshAuthCheck
 import dev.nutus.core.SshHost
-import dev.nutus.core.openpgpSignInput
+import dev.nutus.core.openpgpSignatureTypeName
+import dev.nutus.core.openpgpV4SignInput
 import dev.nutus.core.pkcs11SignInput
 import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.link.toHex
@@ -132,12 +133,17 @@ class SshApproval(val trustAlways: Boolean, val authenticated: Any?)
 class GitView(
     val laptop: String,
     val key: SshKey,
-    /** Verified: the signature is valid only for this SSHSIG namespace; null for OpenPGP (a bare digest). */
+    /** Verified: the signature is valid only for this SSHSIG namespace; null for OpenPGP and PKCS#11. */
     val namespace: String?,
+    /** Verified for SSHSIG and OpenPGP (the phone hashes); reported for PKCS#11. */
     val hashAlg: String,
     /** Reported by the laptop (the signing client). */
     val reported: List<ContextField>,
     val why: String,
+    /** OpenPGP, verified: what kind of signature ("binary document", "subkey binding"). */
+    val signatureType: String? = null,
+    /** OpenPGP: not a document signature, it changes or vouches for keys. */
+    val keyChange: Boolean = false,
 )
 
 /** Asks the user; `done` is called once: approval, or null with false (declined) or null (timeout). */
@@ -208,8 +214,11 @@ class SshResponder(
         when {
             key.purpose == Purpose.GitSsh && req.payload.kind == PayloadKind.Sshsig ->
                 return git(laptop, key, req, via, reply, ::refuse)
-            key.purpose == Purpose.OpenPgp && req.payload.kind == PayloadKind.OpenPgp ->
+            key.purpose == Purpose.OpenPgp && req.payload.kind == PayloadKind.OpenPgpV4 ->
                 return git(laptop, key, req, via, reply, ::refuse)
+            // A bare digest could be a certification or a key binding: never.
+            key.purpose == Purpose.OpenPgp && req.payload.kind == PayloadKind.OpenPgp ->
+                return refuse(key.label, "bare OpenPGP digests are no longer signed: update nutus on the laptop")
             key.purpose == Purpose.OpenPgp -> return refuse(key.label, "this key only makes OpenPGP signatures")
             key.purpose == Purpose.Pkcs11 && req.payload.kind == PayloadKind.Pkcs11 ->
                 return git(laptop, key, req, via, reply, ::refuse)
@@ -288,8 +297,9 @@ class SshResponder(
 
     /**
      * A Git signature: SSHSIG data for an allowed namespace (`protocol/ssh.md`),
-     * or for an `openpgp` key a bare digest of the hash the key type uses; or
-     * a PKCS#11 signature (`pkcs11` key): a SHA-2 digest. Same policy for all.
+     * or for an `openpgp` key a v4 signature whose hash the phone finishes
+     * itself, reading the signature type (certifications and key bindings
+     * always ask); or a PKCS#11 signature (`pkcs11` key): a SHA-2 digest.
      */
     private fun git(
         laptop: PairedLaptop,
@@ -301,13 +311,17 @@ class SshResponder(
     ) {
         val openpgp = key.purpose == Purpose.OpenPgp || key.purpose == Purpose.Pkcs11
         // What the Keystore signs, the verified namespace (SSHSIG only) and the hash.
+        var signatureType: UByte? = null
         val (data, namespace, hashAlg) = try {
             if (openpgp) {
                 val hash = req.payload.hashAlg ?: return refuse(key.label, "no digest algorithm")
                 val input = if (key.purpose == Purpose.Pkcs11) {
                     pkcs11SignInput(key.alg, hash, req.payload.data)
                 } else {
-                    openpgpSignInput(key.alg, hash, req.payload.data)
+                    val state = req.payload.hashState ?: return refuse(key.label, "no hash state")
+                    val v4 = openpgpV4SignInput(key.alg, hash, req.payload.data, state)
+                    signatureType = v4.sigType
+                    v4.input
                 }
                 Triple(input, null, hash)
             } else {
@@ -327,12 +341,14 @@ class SshResponder(
             sinceApproval = sinceApproval?.toULong(),
             signsLast10Min = signsLast10Min().toUInt(),
             paused = paused(),
+            signatureType = signatureType,
         )
         val event = { outcome: String, why: String? ->
             record(SshEvent(now(), laptop.name, key.label, null, emptyList(), outcome, why, namespace ?: if (key.purpose == Purpose.Pkcs11) "pkcs11" else "openpgp"))
         }
         val ask = { why: String ->
-            val view = GitView(laptop.name, key, namespace, hashAlg, req.reported, why)
+            val typeName = signatureType?.let { openpgpSignatureTypeName(it) }
+            val view = GitView(laptop.name, key, namespace, hashAlg, req.reported, why, typeName, signatureType?.let { it > 1u } ?: false)
             approver.askGit(view, signer.prepare(key, req.flags)) { ok, approval ->
                 when {
                     ok == true && approval != null -> {

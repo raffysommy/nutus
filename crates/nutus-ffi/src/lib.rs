@@ -948,16 +948,29 @@ pub fn import_inspect(pkcs8: Vec<u8>) -> Result<nutus_core::keyimport::ImportedK
     Ok(nutus_core::keyimport::inspect_pkcs8(&pkcs8)?)
 }
 
-/// What the phone signs for an `openpgp` request: the digest, or for RSA
-/// the DigestInfo-prefixed digest (`NONEwithRSA`). Refuses a hash or a
-/// length that does not fit the key.
+/// What the phone signs for an `openpgp-v4` request: parses the v4 hashed
+/// part, finishes the hash from the laptop's state and returns the input for
+/// the Keystore with the signature type. Refuses a hash, algorithm or
+/// layout that does not fit the key.
 #[uniffi::export]
-pub fn openpgp_sign_input(
+pub fn openpgp_v4_sign_input(
     alg: msg::Alg,
     hash: String,
-    digest: Vec<u8>,
-) -> Result<Vec<u8>, NutusError> {
-    Ok(nutus_core::openpgp::sign_input(alg, &hash, &digest)?)
+    hashed_part: Vec<u8>,
+    state: msg::HashState,
+) -> Result<nutus_core::openpgp::V4SignInput, NutusError> {
+    Ok(nutus_core::openpgp::v4_sign_input(
+        alg,
+        &hash,
+        &hashed_part,
+        &state,
+    )?)
+}
+
+/// A short name for an OpenPGP signature type ("subkey binding").
+#[uniffi::export]
+pub fn openpgp_signature_type_name(sig_type: u8) -> String {
+    nutus_core::openpgp::signature_type_name(sig_type)
 }
 
 /// What the Keystore signs for a `pkcs11` key: the digest (ECDSA P-256),
