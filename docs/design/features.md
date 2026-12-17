@@ -37,6 +37,16 @@ later). Rules both sides check: [`protocol/ssh.md`](../../protocol/ssh.md).
   checks it again, then shows the host key fingerprint and, for forwarded
   agents, the chain of hops as **verified**. A connection with no binding is
   shown as "destination unknown".
+- **Whose bindings count:** only the host signature in a binding is
+  verifiable; its forwarding flag and order are the client's word. OpenSSH
+  `ssh` 8.9 and later binds every connection, forwarded ones too, before
+  anything else can use it; older clients and other programs (paramiko, Go)
+  do not, so a server holding the forwarded agent could bind it to a host
+  of its choice and pass for a direct login. The daemon therefore believes
+  bindings only from a client whose executable is `ssh` and reports
+  OpenSSH 8.9 or later (`ssh -V`, cached per binary); others' are ignored
+  and the phone sees "destination unknown". As in OpenSSH's own agent, a
+  connection bound for authentication is not bound again.
 - **Known hosts:** the phone keeps its own list of host keys approved per
   key, which drives the known-host and new-host rules.
 - **SSHSIG blobs** (data starting with the `SSHSIG` magic) never reach an

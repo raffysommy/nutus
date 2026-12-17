@@ -22,7 +22,9 @@ unpadded base64 SHA-256 of the wire form.
   agent connection, in order, each `{host key, session identifier, host
   signature, forwarded}`. The laptop drops a connection's request if one of
   its bindings did not verify (the agent answered the extension with
-  failure); the phone verifies them again.
+  failure); the phone verifies them again. The laptop sends bindings only
+  from OpenSSH `ssh` 8.9 or later, which binds every connection before it
+  can be forwarded; from other clients it sends none.
 - context (reported, shown as such): the agent client's process name.
 
 ## Checks on the phone

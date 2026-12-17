@@ -128,12 +128,41 @@ pub fn bind(path: &Path) -> std::io::Result<UnixListener> {
     Ok(l)
 }
 
+/// Whose `session-bind@openssh.com` bindings the agent believes.
+///
+/// A binding says which host a connection authenticates to and whether it
+/// is forwarded, but only the host's signature is verifiable: the
+/// `forwarded` flag and the order are the client's word. OpenSSH `ssh` 8.9
+/// and later binds every connection before using it, forwarded ones
+/// included, so a server that receives the forwarded agent cannot bind it
+/// first. With older clients and other programs (paramiko, Go) it can, and
+/// its binding would make a forwarded request look like a direct login.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindTrust {
+    /// Only from OpenSSH `ssh` 8.9 or later, checked by the client's
+    /// executable. Others' bindings are ignored: destination unknown.
+    OpenSsh,
+    /// From every client: for tests, which talk to the agent themselves.
+    Any,
+}
+
 /// Serves agent clients until the listener fails.
 pub async fn serve(
     listener: UnixListener,
     commands: mpsc::Sender<Command>,
     status: watch::Receiver<LinkStatus>,
     cache: KeyCache,
+) {
+    serve_with(listener, commands, status, cache, BindTrust::OpenSsh).await;
+}
+
+/// [`serve`], choosing whose session bindings to believe.
+pub async fn serve_with(
+    listener: UnixListener,
+    commands: mpsc::Sender<Command>,
+    status: watch::Receiver<LinkStatus>,
+    cache: KeyCache,
+    trust: BindTrust,
 ) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
@@ -145,7 +174,7 @@ pub async fn serve(
             cache: cache.clone(),
         };
         tokio::spawn(async move {
-            if let Err(e) = connection(stream, ctx).await {
+            if let Err(e) = connection(stream, ctx, trust).await {
                 tracing::debug!("agent client: {e}");
             }
         });
@@ -165,11 +194,21 @@ struct Conn {
     /// A binding failed to verify: refuse to sign on this connection.
     tainted: bool,
     client: Option<String>,
+    /// The client's bindings are believed ([`BindTrust`]).
+    binds_trusted: bool,
 }
 
-async fn connection(mut stream: UnixStream, ctx: Ctx) -> std::io::Result<()> {
+async fn connection(mut stream: UnixStream, ctx: Ctx, trust: BindTrust) -> std::io::Result<()> {
+    let binds_trusted = match trust {
+        BindTrust::Any => true,
+        BindTrust::OpenSsh => match stream.peer_cred().ok().and_then(|c| c.pid()) {
+            Some(pid) => binding_client(pid).await,
+            None => false,
+        },
+    };
     let mut conn = Conn {
         client: client_name(&stream),
+        binds_trusted,
         ..Conn::default()
     };
     loop {
@@ -190,6 +229,98 @@ async fn connection(mut stream: UnixStream, ctx: Ctx) -> std::io::Result<()> {
         out.extend_from_slice(&u32::try_from(reply.len()).unwrap_or(0).to_be_bytes());
         out.extend_from_slice(&reply);
         stream.write_all(&out).await?;
+    }
+}
+
+/// An executable by device, inode, modification time and size.
+type ExeId = (u64, u64, i64, u64);
+
+/// Whether the process `pid` is OpenSSH `ssh` 8.9 or later, which binds
+/// each agent connection before anything else can. Cached per executable.
+async fn binding_client(pid: i32) -> bool {
+    let Some(exe) = ssh_exe(pid) else {
+        return false;
+    };
+    let id = std::fs::metadata(&exe).ok().map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        (m.dev(), m.ino(), m.mtime(), m.size())
+    });
+    let Some(id) = id else { return false };
+    static SEEN: Mutex<Vec<(ExeId, bool)>> = Mutex::new(Vec::new());
+    let cached = SEEN
+        .lock()
+        .ok()
+        .and_then(|s| s.iter().find(|(k, _)| *k == id).map(|&(_, ok)| ok));
+    if let Some(ok) = cached {
+        return ok;
+    }
+    let run = exe.clone();
+    let version = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new(run)
+                .arg("-V")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
+        }),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten()
+    .unwrap_or_default();
+    let ok = openssh_binds_connections(&version);
+    tracing::debug!(exe = %exe.display(), version = version.trim(), ok, "agent client");
+    if let Ok(mut s) = SEEN.lock() {
+        if s.len() >= 16 {
+            s.remove(0);
+        }
+        s.push((id, ok));
+    }
+    ok
+}
+
+/// `OpenSSH_9.6p1 Ubuntu-3ubuntu13.5, OpenSSL 3.0.13 ...`: 8.9 or later.
+fn openssh_binds_connections(version: &str) -> bool {
+    let Some(rest) = version.trim_start().strip_prefix("OpenSSH_") else {
+        return false;
+    };
+    let digits = |s: &str| -> Option<u32> {
+        let n: String = s.chars().take_while(char::is_ascii_digit).collect();
+        n.parse().ok()
+    };
+    let mut parts = rest.splitn(2, '.');
+    let (Some(major), Some(minor)) = (parts.next().and_then(digits), parts.next().and_then(digits))
+    else {
+        return false;
+    };
+    (major, minor) >= (8, 9)
+}
+
+/// The executable of the process `pid`, if its name is `ssh`: a path to
+/// run and stat. On Linux through /proc, which still works after a package
+/// upgrade replaced the binary.
+fn ssh_exe(pid: i32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let link = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        let name = link.file_name()?.to_str()?;
+        (name.trim_end_matches(" (deleted)") == "ssh")
+            .then(|| PathBuf::from(format!("/proc/{pid}/exe")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "comm=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        let path = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
+        (path.is_absolute() && path.file_name().and_then(|n| n.to_str()) == Some("ssh"))
+            .then_some(path)
     }
 }
 
@@ -411,6 +542,18 @@ fn extension(conn: &mut Conn, body: &[u8]) -> Result<(), String> {
         forwarded: r.bool().map_err(|e| e.to_string())?,
     };
     r.finish().map_err(|e| e.to_string())?;
+    if !conn.binds_trusted {
+        // Not a client that binds before anyone else can: its bindings may
+        // come from a server holding the forwarded agent. Ignore them, so
+        // the destination is unknown and the phone asks.
+        tracing::debug!("session-bind ignored: the client is not OpenSSH ssh 8.9 or later");
+        return Ok(());
+    }
+    // As OpenSSH's ssh-agent: a connection bound for authentication is not
+    // bound again.
+    if conn.binds.last().is_some_and(|b| !b.forwarded) {
+        return Err("session-bind: already bound for authentication".into());
+    }
     if conn.binds.len() >= MAX_BINDS {
         conn.tainted = true;
         return Err("too many session bindings".into());
@@ -482,4 +625,36 @@ pub async fn client_list(path: &Path) -> std::io::Result<Vec<(Vec<u8>, String)>>
         out.push((blob, comment));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_openssh_8_9_and_later_binds_every_connection() {
+        for v in [
+            "OpenSSH_9.6p1 Ubuntu-3ubuntu13.5, OpenSSL 3.0.13 30 Jan 2024",
+            "OpenSSH_8.9p1, LibreSSL 3.3.6",
+            "OpenSSH_10.0p2, OpenSSL 3.5.0",
+            "OpenSSH_9.0",
+        ] {
+            assert!(openssh_binds_connections(v), "{v}");
+        }
+        for v in [
+            "OpenSSH_8.8p1, OpenSSL 1.1.1",
+            "OpenSSH_7.4p1",
+            "Sun_SSH_1.1",
+            "",
+            "OpenSSH_",
+            "OpenSSH_9",
+        ] {
+            assert!(!openssh_binds_connections(v), "{v}");
+        }
+    }
+
+    #[tokio::test]
+    async fn this_test_is_not_an_ssh_client() {
+        assert!(!binding_client(i32::try_from(std::process::id()).unwrap_or(0)).await);
+    }
 }
