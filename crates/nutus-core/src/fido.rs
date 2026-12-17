@@ -45,6 +45,7 @@ pub mod status {
     pub const CREDENTIAL_EXCLUDED: u8 = 0x19;
     pub const UNSUPPORTED_ALGORITHM: u8 = 0x26;
     pub const OPERATION_DENIED: u8 = 0x27;
+    pub const UNSUPPORTED_OPTION: u8 = 0x2b;
     pub const INVALID_OPTION: u8 = 0x2c;
     pub const KEEPALIVE_CANCEL: u8 = 0x2d;
     pub const NO_CREDENTIALS: u8 = 0x2e;
@@ -420,11 +421,17 @@ fn get_assertion(p: &Params) -> Result<GetAssertion, FidoError> {
         },
     };
     let options = p.get(5);
+    let up = option(options, "up")?.unwrap_or(true);
+    // CTAP 2.1 §12.5: hmac-secret needs user presence. A silent probe must
+    // never yield the secret, which keys disks and files.
+    if !up && hmac_secret.is_some() {
+        return Err(err(status::UNSUPPORTED_OPTION, "hmac-secret with up=false"));
+    }
     Ok(GetAssertion {
         rp_id,
         client_data_hash,
         allow_list: credential_list(p.get(3))?,
-        up: option(options, "up")?.unwrap_or(true),
+        up,
         uv: option(options, "uv")?.unwrap_or(false),
         hmac_secret,
         pin_auth: pin_auth(p, 6)?,
@@ -1050,7 +1057,17 @@ mod tests {
             panic!("not getAssertion")
         };
         assert!(g.up && !g.uv);
-        let input = g.hmac_secret.unwrap();
+        let input = g.hmac_secret.clone().unwrap();
+
+        // The same request as a silent probe is refused.
+        let Value::Map(mut silent) = ciborium::from_reader::<Value, _>(&ga[1..]).unwrap() else {
+            panic!("not a map")
+        };
+        silent.push((int(5), tmap(vec![("up", Value::Bool(false))])));
+        match parse(&request(cmd::GET_ASSERTION, Value::Map(silent))) {
+            FidoCommand::Invalid { status: s, .. } => assert_eq!(s, status::UNSUPPORTED_OPTION),
+            other => panic!("parsed {other:?}"),
+        }
         assert_eq!(input.platform_key, platform_key);
 
         let got = ka.salts(&input).unwrap();

@@ -26,6 +26,7 @@ import dev.nutus.core.proto.Protection
 import dev.nutus.core.proto.Purpose
 import dev.nutus.core.proto.Storage
 import dev.nutus.core.proto.Via
+import java.security.SecureRandom
 
 /** A FIDO credential: a Keystore P-256 key (and HMAC key) bound to one site. */
 class FidoCredential(
@@ -125,7 +126,9 @@ data class FidoEvent(
  * that needs user presence is approved on the phone with a biometric or the
  * screen lock, so approved responses carry both UP and UV. Silent probes
  * (`up=false`, used by browsers to find which key holds a credential) are
- * answered without asking and without either flag.
+ * answered without asking and without either flag, and reveal only that the
+ * credential exists: the signature covers a hash the phone picks, not the
+ * laptop's, and extensions (hmac-secret) are never computed.
  */
 class FidoResponder(
     private val vault: FidoVault,
@@ -140,6 +143,8 @@ class FidoResponder(
     private class Next(val laptop: String, val responses: ArrayDeque<ByteArray>, val until: Long)
 
     private var next: Next? = null
+
+    private val random = SecureRandom()
 
     fun keys(purpose: Purpose?): Keys =
         Keys(if (purpose == null || purpose == Purpose.Fido) vault.credentials().map { it.keyInfo() } else emptyList())
@@ -231,7 +236,11 @@ class FidoResponder(
             return
         }
         if (silent) {
-            ctap(assertions(laptop, g, found, up = false, uv = false) ?: status(OTHER))
+            // A pre-flight check: the platform reads only the status. Signing
+            // the laptop's hash would hand out a usable assertion (UP clear,
+            // but ssh-keygen -Y verify and some servers accept that).
+            val unusable = ByteArray(32).also { random.nextBytes(it) }
+            ctap(assertions(laptop, g, found, up = false, uv = false, clientDataHash = unusable) ?: status(OTHER))
             record(FidoEvent(now(), laptop.name, g.rpId, "probe", "automatic"))
             return
         }
@@ -252,8 +261,16 @@ class FidoResponder(
      * Signs with every credential found; returns the first response and
      * keeps the rest for GetNextAssertion (the browser shows the accounts).
      */
-    private fun assertions(laptop: PairedLaptop, g: GetAssertion, found: List<FidoCredential>, up: Boolean, uv: Boolean): ByteArray? = try {
-        val salts = g.hmacSecret?.let { keyAgreement.salts(it) }
+    private fun assertions(
+        laptop: PairedLaptop,
+        g: GetAssertion,
+        found: List<FidoCredential>,
+        up: Boolean,
+        uv: Boolean,
+        clientDataHash: ByteArray = g.clientDataHash,
+    ): ByteArray? = try {
+        // Never without user presence (the parser already refuses it).
+        val salts = if (up) g.hmacSecret?.let { keyAgreement.salts(it) } else null
         val discoverable = g.allowList.isEmpty()
         val count = if (discoverable) found.size.toUInt() else null
         val responses = found.map { c ->
@@ -268,7 +285,7 @@ class FidoResponder(
                 null
             }
             val authData = fidoAssertionAuthData(g.rpId, up, uv, ext)
-            val sig = vault.sign(c, authData + g.clientDataHash)
+            val sig = vault.sign(c, authData + clientDataHash)
             fidoAssertionResponse(c.id, authData, sig, if (discoverable) c.user(uv) else null, count)
         }
         salts?.forEach { it.fill(0) }

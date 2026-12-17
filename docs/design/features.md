@@ -200,7 +200,10 @@ flowchart LR
   for a biometric or the screen lock, so responses carry both "user
   present" and "user verified"; there is no PIN. Silent probes, which
   browsers send to see whether a credential exists, are answered without a
-  prompt and left out of the activity log.
+  prompt and left out of the activity log. They reveal only that the
+  credential exists: the phone signs a hash of its own choosing, not the
+  laptop's, and refuses `hmac-secret` without user presence (CTAP 2.1
+  §12.5), so a probe never yields a usable signature or secret.
 - **CTAP 2.0** with `hmac-secret` (PIN protocol 1 key agreement only) and
   `credProtect`; credentials of level 2 and 3 are hidden from silent
   probes as the extension requires.

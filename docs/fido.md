@@ -64,7 +64,11 @@ device is tagged `ID_FIDO_TOKEN` and given to the logged-in user.
   "user verified".
 - ES256 (ECDSA P-256) only, which every site accepts.
 - `hmac-secret` is supported (for example `systemd-cryptenroll
-  --fido2-device`); not yet tested end to end.
+  --fido2-device`); not yet tested end to end. It always needs your
+  approval: setups that ask for the secret without user presence (such as
+  `--fido2-with-user-presence=no`) are refused.
+- Every use needs your approval, so `no-touch-required` SSH keys and
+  `pam_u2f` with `userpresence=0` do not work silently with nutus.
 - Attestation is **self attestation**: the credential signs its own
   registration. A phone app cannot prove it is a particular hardware model,
   so sites that require a vendor attestation (some enterprise policies)
@@ -72,6 +76,7 @@ device is tagged `ID_FIDO_TOKEN` and given to the logged-in user.
 - The signature counter stays at 0, as for most passkey providers.
 - Browsers check silently, without asking you, whether the key holds a
   credential for the site; the phone answers those checks without a prompt
-  and leaves them out of the activity log.
+  and leaves them out of the activity log. Such a check reveals only that
+  the credential exists, never a usable signature or secret.
 - Linux only for now. macOS and Windows have their own passkey-provider
   APIs; each is a separate piece of work.
