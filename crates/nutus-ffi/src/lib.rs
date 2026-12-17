@@ -296,6 +296,13 @@ impl Session {
     }
 }
 
+/// The 6-digit pairing code for a handshake hash: the phone shows it, the
+/// user types it on the laptop.
+#[uniffi::export]
+pub fn pairing_code(handshake_hash: Vec<u8>) -> String {
+    pair::pairing_code(&handshake_hash)
+}
+
 /// Phone side of pairing.
 #[derive(Debug, uniffi::Object)]
 pub struct PairingInitiator {
@@ -667,6 +674,16 @@ mod test_laptop {
             st.session = Some(s);
             st.responder = None;
             Ok(f2)
+        }
+
+        /// The pairing code the laptop asks its user for.
+        pub fn pairing_code(&self) -> Result<String, NutusError> {
+            let st = lock(&self.state)?;
+            let s = st
+                .session
+                .as_ref()
+                .ok_or_else(|| NutusError::State("no session".into()))?;
+            Ok(pair::pairing_code(s.handshake_hash()))
         }
 
         /// Starts a KK session (or a rekey) with the paired phone: session-1.

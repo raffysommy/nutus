@@ -19,6 +19,8 @@ use nutus_core::msg::{
 pub struct FakePhone {
     pub identity: StaticIdentity,
     pub name: String,
+    /// The comparison code the phone would show for its last pairing.
+    pub pairing_code: Option<String>,
     pub adv_key: Vec<u8>,
     pub laptops: Vec<PeerKeys>,
     /// TOTP accounts and their secrets (the real phone keeps these in its
@@ -250,6 +252,7 @@ impl FakePhone {
         Self {
             identity: StaticIdentity::generate().unwrap(),
             name: name.into(),
+            pairing_code: None,
             adv_key: vec![0xad; 32],
             laptops: Vec::new(),
             totp: Vec::new(),
@@ -271,6 +274,7 @@ impl FakePhone {
         let f2 = link.recv().await.unwrap();
         let done = init.finish(&f2.frame).unwrap();
         let mut s = done.session;
+        self.pairing_code = Some(nutus_core::hybrid::pair::pairing_code(s.handshake_hash()));
         assert_eq!(done.payload.pairing_key.len(), 32);
         let mine = channel::request(Message::PairConfirm(PairConfirm {
             accepted: accept,

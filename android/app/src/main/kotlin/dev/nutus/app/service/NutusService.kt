@@ -537,7 +537,7 @@ class NutusService : Service() {
             is LinkEvent.Pinged -> Nutus.update { it.copy(lastPing = System.currentTimeMillis()) }
             is LinkEvent.ConfirmPairing -> {
                 val duplicate = keys.laptops.any { it.name == e.laptopName && it.fingerprint != e.fingerprint }
-                Nutus.update { it.copy(pairing = PairingUi.Confirm(e.laptopName, e.fingerprint, duplicate)) }
+                Nutus.update { it.copy(pairing = PairingUi.Confirm(e.laptopName, e.fingerprint, e.code, duplicate)) }
             }
             is LinkEvent.Paired -> {
                 keys.addLaptop(e.laptop)

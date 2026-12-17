@@ -39,8 +39,17 @@ pair-2  laptop → phone   ct ‖ <- e, ee, se, psk   payload: pair-resp {laptop
         phone: ss = ML-KEM.Decaps(ct); same psk; checks SHA-256(laptop ML-KEM pk) against the QR code
 ```
 
-- Knowing the pairing secret proves the phone scanned this QR code; the
-  laptop learns the phone's static keys from pair-1.
+- Knowing the pairing secret proves only that some device saw this QR code
+  (a camera, a screen share, a shoulder): it may not be the user's phone.
+  The laptop learns the answering device's static keys from pair-1.
+- Pairing code: after pair-2 both sides compute
+  `HKDF-SHA256(salt = none, ikm = h, info = "nutus/1/pair-code")`, where `h`
+  is the final handshake hash; the first 4 bytes, big-endian, modulo 10^6,
+  as 6 digits. The phone shows it and the user types it on the laptop,
+  which accepts only on a match. `h` covers both static keys, both
+  ephemerals and the PSK, so a different device that answered the QR code
+  shows its code on its own screen only. `handshake-pair.json` carries it
+  as `pairing_code`.
 - The pair-1 payload is protected by X25519 only; it holds the phone's ML-KEM
   public key and name, neither of them secret. Everything from pair-2 on
   depends on the ML-KEM secret too.

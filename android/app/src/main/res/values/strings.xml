@@ -21,7 +21,8 @@
     <string name="forget_title">Forget %1$s?</string>
     <string name="forget_text">This laptop will no longer be able to use this phone. Also run “nutus unpair” on the laptop, and remove the phone from its Bluetooth devices.</string>
     <string name="confirm_title">Pair with this laptop?</string>
-    <string name="confirm_text">%1$s\n\nLaptop key %2$s\n\nAccept only if you just scanned the code on that laptop. If a Bluetooth pairing request appears, check that the numbers match.</string>
+    <string name="confirm_code">Type this code on the laptop:</string>
+    <string name="confirm_text">%1$s\n\nLaptop key %2$s\n\nAccept only if you just scanned the code on that laptop and it asks for this code. If a Bluetooth pairing request appears, check that the numbers match.</string>
     <string name="pair">Pair</string>
     <string name="reject">Reject</string>
     <string name="channel_approvals">Approval requests</string>

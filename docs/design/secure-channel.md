@@ -35,7 +35,7 @@ sequenceDiagram
     L->>P: ML-KEM ciphertext + pair-2: message 2<br/>(laptop ML-KEM key, pairing id, pairing key)
     P->>P: check the ML-KEM key against the QR hash
     Note over L,P: PSK = HKDF(pairing secret, ML-KEM shared secret)
-    L->>L: user confirms the phone's name
+    L->>L: user types the code the phone shows
     P->>P: user confirms the laptop's name<br/>with fingerprint or PIN
     L->>P: PairConfirm (accepted)
     P->>L: PairConfirm (accepted, advertising key)
@@ -43,8 +43,14 @@ sequenceDiagram
 ```
 
 - The handshake is `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`, phone as
-  initiator. Knowing the pairing secret proves that the phone scanned this
-  QR code; the laptop learns the phone's static keys.
+  initiator. Knowing the pairing secret proves only that some device saw
+  the QR code, which a camera or a screen share can; the laptop learns that
+  device's static keys.
+- So the phone shows a 6-digit code derived from the handshake hash, and
+  the laptop accepts only when its user types the same code. A device that
+  won the race with a photographed QR code shows its code on its own screen
+  only; the user's phone, never connected, shows none. The QR code is never
+  logged.
 - The QR code carries only the SHA-256 of the laptop's 1,184-byte ML-KEM
   key, to stay easy to scan; the full key follows in the handshake.
 - The phone accepts only after the owner's biometric or screen lock

@@ -27,6 +27,25 @@ pub const PATTERN: &str = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 pub const PROLOGUE: &[u8] = b"nutus/1/pair";
 /// HKDF info for the pairing PSK.
 pub const PSK_INFO: &[u8] = b"nutus/1/pair-psk";
+/// HKDF info for the pairing comparison code.
+pub const CODE_INFO: &[u8] = b"nutus/1/pair-code";
+
+/// The 6-digit code the phone shows and the user types on the laptop.
+///
+/// Anyone who saw the QR code can complete the handshake (the pairing
+/// secret is all it takes), so the QR proves nothing about which device
+/// answered. The code comes from the handshake hash, which covers both
+/// static keys, both ephemerals and the PSK: a device other than the user's
+/// phone ends with a different hash, and its code appears only on its own
+/// screen. `HKDF-SHA256(salt = none, ikm = h, info = "nutus/1/pair-code")`,
+/// first 4 bytes big-endian, modulo 10^6, zero-padded.
+#[must_use]
+pub fn pairing_code(handshake_hash: &[u8]) -> String {
+    let mut okm = [0u8; 4];
+    // A 4-byte output never exceeds HKDF-SHA256's limit.
+    let _ = Hkdf::<Sha256>::new(None, handshake_hash).expand(CODE_INFO, &mut okm);
+    format!("{:06}", u32::from_be_bytes(okm) % 1_000_000)
+}
 
 /// Derives the pairing PSK from the QR secret and the ML-KEM shared secret.
 #[must_use]

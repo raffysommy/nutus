@@ -101,8 +101,11 @@ nutus pair
 It shows a QR code. On the phone, tap **Pair a laptop** (Home or the
 **Laptops** tab) and scan it. Keep the phone close to the laptop:
 
-- The phone asks **Pair with this laptop?** and shows the laptop's name.
-  Tap **Pair** only if you just scanned the code yourself.
+- The phone asks **Pair with this laptop?** and shows the laptop's name
+  and a 6-digit code. Type that code where the laptop asks for it, then tap
+  **Pair** on the phone. If the laptop asks for a code but your phone shows
+  none, another device answered the QR code: press Enter to refuse, and
+  pair again where no one can see the screen.
 - Android may also show a Bluetooth pairing request with a number: accept
   it if the laptop shows the same number.
 

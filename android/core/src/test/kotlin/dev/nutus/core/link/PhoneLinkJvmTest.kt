@@ -49,6 +49,9 @@ class PhoneLinkJvmTest {
         val ask = r.events.removeFirst() as LinkEvent.ConfirmPairing
         assertEquals("test-laptop", ask.laptopName)
         assertEquals(fingerprint(r.laptop.peer().x25519), ask.fingerprint)
+        // The code the phone shows is the one the laptop asks for.
+        assertEquals(r.laptop.pairingCode(), ask.code)
+        assertEquals(6, ask.code.length)
         // The laptop answers first here; the phone's user decides after.
         r.link.onFrame(r.laptop.encrypt(env(Message.PairConfirm(PairConfirm(laptopAccepts, null)))))
         r.link.decide(phoneAccepts)

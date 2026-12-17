@@ -14,8 +14,11 @@ sealed interface PairingUi {
     data class Waiting(val laptopName: String) : PairingUi
 
     /** Handshake done; the user must accept or reject. */
-    /** `duplicate`: another paired laptop has this name (a laptop chooses its own). */
-    data class Confirm(val laptopName: String, val fingerprint: String, val duplicate: Boolean = false) : PairingUi
+    /**
+     * `code`: the 6-digit code to type on the laptop. `duplicate`: another
+     * paired laptop has this name (a laptop chooses its own).
+     */
+    data class Confirm(val laptopName: String, val fingerprint: String, val code: String, val duplicate: Boolean = false) : PairingUi
 }
 
 /** What the screen shows. */

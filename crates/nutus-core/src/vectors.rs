@@ -106,6 +106,9 @@ pub struct HandshakeVector {
     pub messages: Vec<VectorMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handshake_hash: Option<String>,
+    /// Pairing only: the comparison code from the handshake hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_code: Option<String>,
 }
 
 /// One side's fixed keys.
@@ -1266,6 +1269,7 @@ pub fn generate_pair() -> Result<HandshakeFile> {
         ),
     ];
     let hash = hex::encode(p_sess.handshake_hash());
+    let code = pair::pairing_code(p_sess.handshake_hash());
     messages.extend(transport_messages(n, &mut p_sess, &mut l_sess)?);
     Ok(HandshakeFile {
         format: FORMAT_VERSION,
@@ -1287,6 +1291,7 @@ pub fn generate_pair() -> Result<HandshakeFile> {
             psk: hex::encode(psk.as_ref()),
             messages,
             handshake_hash: Some(hash),
+            pairing_code: Some(code),
         }],
     })
 }
@@ -1350,6 +1355,7 @@ pub fn generate_session() -> Result<HandshakeFile> {
             psk: hex::encode(ss.as_ref()),
             messages,
             handshake_hash: Some(hash),
+            pairing_code: None,
         }],
     })
 }
@@ -1412,6 +1418,7 @@ pub fn generate_oneway() -> Result<HandshakeFile> {
             psk: hex::encode(ss.as_ref()),
             messages: vec![msg("initiator", &payload, &frame)],
             handshake_hash: None,
+            pairing_code: None,
         });
     }
     Ok(HandshakeFile {
@@ -1587,6 +1594,9 @@ fn check_pair(v: &HandshakeVector) -> Result<()> {
         l_sess.handshake_hash(),
         want_hash,
     )?;
+    if v.pairing_code.as_deref() != Some(pair::pairing_code(p_sess.handshake_hash()).as_str()) {
+        return Err(fail(n, "pairing code"));
+    }
     check_transport(v, &mut p_sess, &mut l_sess)
 }
 
