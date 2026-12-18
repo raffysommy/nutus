@@ -1046,9 +1046,12 @@ async fn run_daemon(paths: Paths) -> Result<(), Error> {
     ));
 
     let fido_config = store.paths().config.clone();
-    tokio::spawn(nutus::fido::watch(cmd_tx_fido, st_rx_fido, move || {
-        nutus::fido::enabled(&fido_config)
-    }));
+    tokio::spawn(nutus::fido::watch(
+        cmd_tx_fido,
+        st_rx_fido,
+        nutus::seat::active(),
+        move || nutus::fido::enabled(&fido_config),
+    ));
     let store = std::sync::Arc::new(std::sync::Mutex::new(store));
     let s2 = store.clone();
     let on_endpoint = move |p: &nutus::store::Pairing,

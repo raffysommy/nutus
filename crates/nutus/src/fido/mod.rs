@@ -132,22 +132,27 @@ pub async fn relay(commands: mpsc::Sender<Command>, ctap: Vec<u8>) -> Vec<u8> {
     }
 }
 
-/// Keeps the virtual key present exactly while the phone is connected and
-/// `enabled()` says so. Runs until the daemon stops.
+/// Keeps the virtual key present exactly while the phone is connected,
+/// this user's session is the active one on its seat ([`crate::seat`]:
+/// logind gives the device to the active seat user) and `enabled()` says
+/// so. Removing the device also cuts off every open descriptor. Runs until
+/// the daemon stops.
 pub async fn watch(
     commands: mpsc::Sender<Command>,
     mut status: watch::Receiver<LinkStatus>,
+    mut active: watch::Receiver<bool>,
     enabled: impl Fn() -> bool,
 ) {
     let mut warned = false;
     loop {
         let connected = status.borrow_and_update().connected;
-        if connected && enabled() {
+        let mine = *active.borrow_and_update();
+        if connected && mine && enabled() {
             match uhid::Device::create(DEVICE_NAME) {
                 Ok(dev) => {
                     warned = false;
                     tracing::info!("FIDO security key present");
-                    serve(dev, commands.clone(), &mut status, &enabled).await;
+                    serve(dev, commands.clone(), &mut status, &mut active, &enabled).await;
                     tracing::info!("FIDO security key removed");
                     continue;
                 }
@@ -161,8 +166,9 @@ pub async fn watch(
                 Err(_) => {}
             }
         }
-        if status.changed().await.is_err() {
-            return;
+        tokio::select! {
+            r = status.changed() => if r.is_err() { return },
+            r = active.changed() => if r.is_err() { return },
         }
     }
 }
@@ -171,6 +177,7 @@ async fn serve(
     dev: uhid::Device,
     commands: mpsc::Sender<Command>,
     status: &mut watch::Receiver<LinkStatus>,
+    active: &mut watch::Receiver<bool>,
     enabled: &impl Fn() -> bool,
 ) {
     let (in_tx, in_rx) = mpsc::channel(64);
@@ -203,6 +210,12 @@ async fn serve(
             },
             r = status.changed() => {
                 if r.is_err() || !status.borrow().connected || !enabled() {
+                    break;
+                }
+            }
+            r = active.changed() => {
+                if r.is_err() || !*active.borrow() {
+                    tracing::info!("another session is active: removing the FIDO key");
                     break;
                 }
             }

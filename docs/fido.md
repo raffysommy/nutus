@@ -42,7 +42,12 @@ cannot answer. Requests never go over ntfy.
 
 Browsers reach the virtual key through the standard udev rules for
 security keys (`60-fido-id.rules`, present on systemd distributions): the
-device is tagged `ID_FIDO_TOKEN` and given to the logged-in user.
+device is tagged `ID_FIDO_TOKEN` and given to the **active seat user**,
+whoever that is. So the key exists only while your own graphical session
+is the active one: switch to another user and nutus removes it, which also
+cuts off anything that had it open; switch back and it returns. A
+systemd user service finds your graphical session through logind. On
+shared computers, `nutus fido off` still keeps the key off entirely.
 
 ## Use
 
