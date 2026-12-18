@@ -6,6 +6,7 @@ import android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDEN
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -125,6 +126,15 @@ class ApprovalActivity : ComponentActivity() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 UnlockTracker.mark()
                 answer(true, trust, result.cryptoObject?.let { it.signature ?: it.cipher })
+            }
+
+            override fun onAuthenticationError(code: Int, message: CharSequence) {
+                // Cancelling is the user's choice; any other error (no screen lock set, too
+                // many attempts) would otherwise leave Approve doing nothing without a word.
+                if (code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                    code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                ) return
+                Toast.makeText(this@ApprovalActivity, getString(R.string.auth_failed, message), Toast.LENGTH_LONG).show()
             }
         }
         when (val crypto = r.crypto) {

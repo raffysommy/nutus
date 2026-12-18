@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.nutus.app
 
+import android.app.KeyguardManager
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -56,6 +58,14 @@ class Setup(
 @Composable
 fun HomeTab(s: UiState, setup: Setup) {
     StatusCard(s, setup.permissionsOk)
+
+    val context = LocalContext.current
+    if (!context.getSystemService(KeyguardManager::class.java).isDeviceSecure) {
+        Tile {
+            Text(stringResource(R.string.no_screen_lock_title), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.no_screen_lock_text), style = MaterialTheme.typography.bodySmall)
+        }
+    }
 
     val hasSecrets = s.sshKeys.isNotEmpty() || s.totpAccounts.isNotEmpty()
     val steps = listOf(setup.permissionsOk, setup.batteryOk, s.laptops.isNotEmpty(), hasSecrets)
