@@ -1,0 +1,1 @@
+Security fixes. Only a real screen unlock counts for automatic approvals (not Smart Lock or the lock grace period), and nothing is approved automatically without a screen lock. Requests over ntfy are answered once, even after a restart. Imported keys and pairing secrets are wiped from memory after use.
