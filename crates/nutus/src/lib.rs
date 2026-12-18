@@ -13,6 +13,7 @@ pub mod link;
 pub mod native_host;
 pub mod ntfy;
 pub mod pairing;
+pub mod seat;
 pub mod ssh_agent;
 pub mod store;
 pub mod transport;

@@ -208,7 +208,11 @@ flowchart LR
 
 - **The device:** the daemon creates a USB HID device through `/dev/uhid`
   (FIDO usage page, pid.codes test ID 1209:0001) only while the phone is
-  connected over Bluetooth and `nutus fido on` is set. It handles CTAPHID
+  connected over Bluetooth, `nutus fido on` is set and the user's graphical
+  session is the active one on its seat (logind `Session.Active`): udev
+  gives security keys to the active seat user, who would otherwise be
+  another user after a user switch. Removing the device also revokes open
+  descriptors. It handles CTAPHID
   itself (channels, keepalives, cancel) and answers `getInfo`; every other
   CTAP2 request goes to the phone as `CtapRequest`, never over ntfy.
 - **The phone** parses requests with `nutus_core::fido` and keeps, per
