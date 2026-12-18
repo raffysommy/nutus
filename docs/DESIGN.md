@@ -47,7 +47,8 @@ flowchart LR
    End-to-end encryption with keys pinned at pairing; open source,
    reproducible builds, F-Droid distribution.
 6. **Post-quantum confidentiality, crypto-agile signatures.** Every channel
-   uses a hybrid X25519 + ML-KEM-768 handshake. Signatures stay classical
+   uses a hybrid X25519 + ML-KEM-768 handshake (post-quantum forward secrecy
+   is on the roadmap). Signatures stay classical
    until SSH, GitHub and the Keystore support post-quantum ones; every key
    carries an algorithm id so they can be added later.
 7. **A migration path.** Existing SSH and GnuPG keys can be imported, then

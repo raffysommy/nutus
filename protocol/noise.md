@@ -1,9 +1,15 @@
 # Noise and ML-KEM parameters (protocol version 1)
 
 Every channel is a Noise handshake (X25519, ChaChaPoly, BLAKE2s) whose PSK
-comes from an ML-KEM-768 (FIPS 203) shared secret, so recorded traffic stays
-confidential unless both X25519 and ML-KEM-768 are broken. Authentication is
+comes from an ML-KEM-768 (FIPS 203) shared secret. Authentication is
 classical: static X25519 keys pinned at pairing.
+
+Recorded traffic stays confidential unless both X25519 and ML-KEM-768 are
+broken, as long as the static ML-KEM private keys stay secret. Every
+encapsulation is to the receiver's *static* ML-KEM key; there is no
+ephemeral ML-KEM key. The X25519 ephemerals give classical forward secrecy,
+but the post-quantum part has none: an attacker who records a session, later
+obtains the receiver's ML-KEM key and can break X25519 reads the session.
 
 Each side holds a static X25519 key pair and a static ML-KEM-768 key pair,
 stored as its 64-byte seed (d ‖ z).
@@ -83,7 +89,8 @@ Then transport frames. Nonces give ordering and replay protection.
 
 Rekeying is a new KK handshake on the same link (every hour or 2^16 frames;
 `ble.md`), not Noise's in-place rekey: both sides need no shared message
-count, and every period gets a fresh ML-KEM secret and fresh ephemerals.
+count, and every period gets fresh ephemerals and a fresh ML-KEM
+encapsulation (to the same static key, so no post-quantum forward secrecy).
 
 KK needs the responder to know which laptop is connecting. A phone paired
 with several laptops tries each pinned laptop key on session-1 until one

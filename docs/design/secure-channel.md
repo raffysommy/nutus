@@ -78,13 +78,23 @@ one-way pattern for ntfy.
 
 Every handshake is hybrid, X25519 plus ML-KEM-768 (FIPS 203), so recorded
 traffic, including imported private keys, stays confidential unless both
-are broken.
+are broken, or unless the receiver's static ML-KEM key is later stolen and
+X25519 is broken.
 
 - **Bluetooth sessions:** the initiator encapsulates to the responder's
   static ML-KEM key and sends the 1,088-byte ciphertext in message 1; the
   shared secret is the PSK mixed in at the end of message 2.
 - **ntfy messages:** a fresh encapsulation per message, its ciphertext in
   front of the Noise message.
+- **No post-quantum forward secrecy.** Encapsulation is always to the
+  receiver's static ML-KEM key; there is no ephemeral ML-KEM key. Forward
+  secrecy is classical only, from the X25519 ephemerals: someone who records
+  a Bluetooth session, later extracts the phone's ML-KEM key (kept in the
+  app's vault, encrypted under a Keystore key but usable by the app, not
+  inside the Keystore) and has a quantum computer reads that
+  session, including any key imported in it. An ephemeral ML-KEM key per
+  session is on the [roadmap](roadmap.md). ntfy messages have no forward
+  secrecy even classically against the receiver's static keys (Noise K).
 - **Authentication stays classical** (static X25519): impersonation would
   need a quantum computer at handshake time, not afterwards.
 - **Signatures stay classical for now.** SSH, GitHub and the Keystore offer
