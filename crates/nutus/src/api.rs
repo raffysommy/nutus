@@ -450,7 +450,7 @@ async fn import(
         purpose: Purpose::from_text(purpose),
         protection: Protection::from_text(protection),
         label,
-        pkcs8: der.to_vec(),
+        pkcs8: der.as_slice().into(),
         created,
     });
     let r = ask(commands, msg, KEY_LIMIT).await;

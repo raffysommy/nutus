@@ -439,7 +439,7 @@ async fn import_rotate_and_totp_are_never_sent_over_ntfy() {
             purpose: Purpose::SshAuth,
             protection: Protection::Window,
             label: "k".into(),
-            pkcs8: vec![0x30; 48],
+            pkcs8: vec![0x30; 48].into(),
             created: None,
         }),
         Message::RotateKey(RotateKey {

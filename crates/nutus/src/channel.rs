@@ -8,6 +8,7 @@ use nutus_core::hybrid::{HybridError, TransportSession};
 use nutus_core::msg::{
     CodecError, Envelope, ID_LEN, Message, PROTOCOL_VERSION, decode_envelope, encode_envelope,
 };
+use zeroize::Zeroizing;
 
 use crate::transport::{Transport, TransportError};
 
@@ -67,7 +68,8 @@ pub async fn send(
     session: &mut TransportSession,
     env: &Envelope,
 ) -> Result<(), ChannelError> {
-    let frame = session.encrypt(&encode_envelope(env)?)?;
+    // The plaintext may hold an imported key: wipe it once encrypted.
+    let frame = session.encrypt(&Zeroizing::new(encode_envelope(env)?))?;
     link.send(Bytes::from(frame)).await?;
     Ok(())
 }

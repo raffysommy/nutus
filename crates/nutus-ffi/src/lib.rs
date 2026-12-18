@@ -178,7 +178,8 @@ pub fn encode_envelope(envelope: Envelope) -> Result<Vec<u8>, NutusError> {
 /// Decodes an envelope.
 #[uniffi::export]
 pub fn decode_envelope(bytes: Vec<u8>) -> Result<Envelope, NutusError> {
-    Ok(msg::decode_envelope(&bytes)?)
+    // The plaintext may hold an imported key: wipe it once decoded.
+    Ok(msg::decode_envelope(&zeroize::Zeroizing::new(bytes))?)
 }
 
 /// Decodes a scanned pairing QR payload.
@@ -354,7 +355,7 @@ impl PairingInitiator {
             laptop: Peer::from_core(&done.peer),
             laptop_name: done.payload.laptop_name,
             pairing_id: done.payload.pairing_id.clone(),
-            pairing_key: done.payload.pairing_key.clone(),
+            pairing_key: done.payload.pairing_key.to_vec(),
             session: Session::wrap(done.session),
         })
     }
@@ -667,7 +668,7 @@ mod test_laptop {
                 laptop_kem_public: self.identity.kem().public_key().to_vec(),
                 laptop_name: "test-laptop".into(),
                 pairing_id: vec![7; msg::ID_LEN],
-                pairing_key: vec![8; msg::LINK_KEY_LEN],
+                pairing_key: vec![8; msg::LINK_KEY_LEN].into(),
             };
             let (f2, s) = r.finish(&phone, &payload)?;
             st.phone = Some(phone.peer);
@@ -715,7 +716,7 @@ mod test_laptop {
                 .session
                 .as_mut()
                 .ok_or_else(|| NutusError::State("no session".into()))?;
-            Ok(s.encrypt(&msg::encode_envelope(&envelope)?)?)
+            Ok(s.encrypt(&zeroize::Zeroizing::new(msg::encode_envelope(&envelope)?))?)
         }
 
         pub fn decrypt(&self, frame: Vec<u8>) -> Result<Envelope, NutusError> {

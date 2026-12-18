@@ -84,7 +84,7 @@ fn pairing() {
         laptop_kem_public: laptop.kem().public_key().to_vec(),
         laptop_name: "laptop".into(),
         pairing_id: vec![1; 16],
-        pairing_key: vec![2; 32],
+        pairing_key: vec![2; 32].into(),
     };
     let (f2, l) = pr.finish(&seen, &payload).unwrap();
     let done = pi.finish(&f2).unwrap();

@@ -74,7 +74,7 @@ pub fn make_qr(
         v: super::payload::PAIRING_QR_VERSION,
         laptop_x25519: laptop.x25519_public().to_vec(),
         laptop_kem_sha256: kem_key_hash(laptop.kem().public_key()),
-        pairing_secret: pairing_secret.to_vec(),
+        pairing_secret: pairing_secret.as_slice().into(),
         laptop_name: laptop_name.to_owned(),
         ntfy_url: ntfy_url.to_owned(),
     }
@@ -160,7 +160,7 @@ impl PairInitiator {
         let ss = self.phone.kem().decapsulate(ct)?;
         let psk = derive_psk(&self.qr.pairing_secret, ss.as_ref());
         self.hs.set_psk(2, psk.as_ref())?;
-        let payload = PairRespPayload::decode(&read(&mut self.hs, msg)?)?;
+        let payload = PairRespPayload::decode(&Zeroizing::new(read(&mut self.hs, msg)?))?;
         kem::validate_public_key(&payload.laptop_kem_public)?;
         if kem_key_hash(&payload.laptop_kem_public) != self.qr.laptop_kem_sha256 {
             return Err(HybridError::KemKeyMismatch);
@@ -295,7 +295,7 @@ impl PairResponder {
         let (ct, ss) = kem::encapsulate(&phone.peer.kem_public, rand.kem_encaps()?)?;
         let psk = derive_psk(self.pairing_secret.as_ref(), ss.as_ref());
         self.hs.set_psk(2, psk.as_ref())?;
-        let msg = write(&mut self.hs, &payload.encode()?)?;
+        let msg = write(&mut self.hs, &Zeroizing::new(payload.encode()?))?;
         let frame = frame::build(FrameType::Pair2, &[&ct, &msg]);
         Ok((frame, TransportSession::from_handshake(self.hs)?))
     }

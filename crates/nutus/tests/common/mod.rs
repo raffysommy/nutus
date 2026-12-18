@@ -278,7 +278,7 @@ impl FakePhone {
         assert_eq!(done.payload.pairing_key.len(), 32);
         let mine = channel::request(Message::PairConfirm(PairConfirm {
             accepted: accept,
-            adv_key: accept.then(|| self.adv_key.clone()),
+            adv_key: accept.then(|| self.adv_key.clone().into()),
         }))
         .unwrap();
         channel::send(link, &mut s, &mine).await.unwrap();

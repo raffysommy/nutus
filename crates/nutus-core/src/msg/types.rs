@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::hexser;
+use crate::secret::SecretBytes;
 
 /// Protocol version carried in every envelope (`v`).
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -274,12 +275,8 @@ pub const PUSH_KIND_FCM: &str = "fcm";
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PairConfirm {
     pub accepted: bool,
-    #[serde(
-        default,
-        with = "crate::hexser::opt",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub adv_key: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adv_key: Option<SecretBytes>,
 }
 
 impl std::fmt::Debug for PairConfirm {
@@ -487,16 +484,15 @@ pub enum CtapResponse {
 
 /// ImportKey: `{0: purpose, 1: protection, 2: label, 3: pkcs8, ? 4: created}`.
 ///
-/// Carries private key material: callers zeroize it after use.
+/// Carries private key material, zeroized when dropped.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ImportKey {
     pub purpose: Purpose,
     pub protection: Protection,
     pub label: String,
-    /// PKCS#8 DER private key.
-    #[serde(with = "hexser")]
-    pub pkcs8: Vec<u8>,
+    /// PKCS#8 DER private key, zeroized on drop.
+    pub pkcs8: SecretBytes,
     /// Original creation time (OpenPGP fingerprints depend on it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<u64>,
