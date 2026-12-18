@@ -95,11 +95,13 @@ async fn agent(
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("agent.sock");
     let cache = KeyCache::load(Some(dir.path().join("ssh-keys.json")));
-    tokio::spawn(ssh_agent::serve(
+    // The test writes its own session bindings: believe them.
+    tokio::spawn(ssh_agent::serve_with(
         ssh_agent::bind(&sock).unwrap(),
         cmd_tx,
         st_rx.clone(),
         cache,
+        ssh_agent::BindTrust::Any,
     ));
     let mut st = st_rx;
     st.wait_for(|s| s.connected).await.unwrap();
