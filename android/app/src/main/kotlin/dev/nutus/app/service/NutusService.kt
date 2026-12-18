@@ -145,8 +145,8 @@ class NutusService : Service() {
             unlockWindow = { settings.unlockWindowSecs },
             paused = { settings.paused },
             approver = approvals,
-            remember = { key, host, trust ->
-                signKeys.remember(key, host, trust)
+            remember = { key, laptop, host, trust ->
+                signKeys.remember(key, laptop, host, trust)
                 Nutus.update { it.copy(sshKeys = signKeys.all) }
             },
             record = audit::ssh,
@@ -296,8 +296,11 @@ class NutusService : Service() {
 
     fun forget(idHex: String) = worker.execute {
         Push.unregister(this, idHex)
+        val gone = keys.laptops.firstOrNull { it.idHex == idHex }
         keys.removeLaptop(idHex)
-        Nutus.update { it.copy(laptops = keys.laptops) }
+        // Its known hosts and trust-always rules go with it.
+        if (gone != null && keys.laptops.none { it.fingerprint == gone.fingerprint }) signKeys.forgetLaptop(gone.fingerprint)
+        Nutus.update { it.copy(laptops = keys.laptops, sshKeys = signKeys.all) }
         rotate()
     }
 
@@ -347,13 +350,13 @@ class NutusService : Service() {
         Nutus.update { it.copy(fidoCredentials = fidoKeys.all) }
     }
 
-    fun forgetHost(idHex: String, fingerprint: String) = worker.execute {
-        signKeys.forgetHost(idHex, fingerprint)
+    fun forgetHost(idHex: String, fingerprint: String, laptop: String?) = worker.execute {
+        signKeys.forgetHost(idHex, fingerprint, laptop)
         Nutus.update { it.copy(sshKeys = signKeys.all) }
     }
 
-    fun untrustHost(idHex: String, fingerprint: String) = worker.execute {
-        signKeys.untrust(idHex, fingerprint)
+    fun untrustHost(idHex: String, fingerprint: String, laptop: String?) = worker.execute {
+        signKeys.untrust(idHex, fingerprint, laptop)
         Nutus.update { it.copy(sshKeys = signKeys.all) }
     }
 
@@ -532,10 +535,13 @@ class NutusService : Service() {
                 rotate()
             }
             is LinkEvent.Pinged -> Nutus.update { it.copy(lastPing = System.currentTimeMillis()) }
-            is LinkEvent.ConfirmPairing ->
-                Nutus.update { it.copy(pairing = PairingUi.Confirm(e.laptopName, e.fingerprint)) }
+            is LinkEvent.ConfirmPairing -> {
+                val duplicate = keys.laptops.any { it.name == e.laptopName && it.fingerprint != e.fingerprint }
+                Nutus.update { it.copy(pairing = PairingUi.Confirm(e.laptopName, e.fingerprint, duplicate)) }
+            }
             is LinkEvent.Paired -> {
                 keys.addLaptop(e.laptop)
+                audit.paired(e.laptop.name, e.laptop.fingerprint)
                 Push.register(this, e.laptop)
                 pairing = null
                 Nutus.update {

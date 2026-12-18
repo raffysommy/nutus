@@ -102,9 +102,18 @@ flowchart TD
     auto --> sign
 ```
 
+### Known hosts are per laptop
+
+A host approved for a key counts for the laptop it was approved from (by
+the laptop's static key): a request from another laptop for the same host
+is a new host and asks, and pairing a new laptop inherits no known hosts
+and no trust-always rules. Hosts approved before 0.2.1 carry no laptop and
+count for the laptops already paired when they were approved. Forgetting a
+laptop forgets its hosts.
+
 ### Trust always
 
-A rule for one key and one verified SSH host key, set from the approval
+A rule for one key, one laptop and one verified SSH host key, set from the approval
 screen or in the app, valid over both transports. It needs an `app-policy`
 key, since hardware-enforced keys always need a recent unlock; a dedicated
 key keeps a compromised laptop limited to the trusted hosts. The rule

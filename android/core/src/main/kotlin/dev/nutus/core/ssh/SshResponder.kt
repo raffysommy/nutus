@@ -32,7 +32,10 @@ import dev.nutus.core.sshsigNamespaceGit
 import dev.nutus.core.sshPolicy
 import dev.nutus.core.sshSignature
 
-/** A host key approved for a key, by its `SHA256:` fingerprint. */
+/**
+ * A host key approved for a key, by its `SHA256:` fingerprint, from one
+ * laptop: another laptop (a newly paired one, say) asks again.
+ */
 data class KnownHost(
     val fingerprint: String,
     /** Host key, SSH wire format. */
@@ -41,8 +44,19 @@ data class KnownHost(
     val since: Long,
     /** Trust always: sign for this host without asking (app-policy keys only). */
     val trusted: Boolean,
+    /**
+     * The laptop it was approved from ([PairedLaptop.fingerprint], its
+     * static key). Null for hosts approved before 0.2.1, which apply to the
+     * laptops already paired then.
+     */
+    val laptop: String? = null,
 ) {
-    override fun equals(other: Any?) = other is KnownHost && other.fingerprint == fingerprint && other.trusted == trusted
+    /** Whether this approval counts for requests from `l`. */
+    fun appliesTo(l: PairedLaptop): Boolean =
+        if (laptop != null) laptop == l.fingerprint else l.created <= since
+
+    override fun equals(other: Any?) =
+        other is KnownHost && other.fingerprint == fingerprint && other.trusted == trusted && other.laptop == laptop
     override fun hashCode() = fingerprint.hashCode()
 }
 
@@ -181,7 +195,8 @@ class SshResponder(
     private val unlockWindow: () -> Long,
     private val paused: () -> Boolean,
     private val approver: SshApprover,
-    private val remember: (SshKey, SshHost, Boolean) -> Unit,
+    /** Records an approved host for the key and laptop; `true` = trust always. */
+    private val remember: (SshKey, PairedLaptop, SshHost, Boolean) -> Unit,
     private val record: (SshEvent) -> Unit,
 ) {
     private val signed = ArrayDeque<Long>()
@@ -234,8 +249,10 @@ class SshResponder(
             return refuse(key.label, e.message ?: "invalid request")
         }
         val dest = check.destination
-        val known = dest?.let { d -> key.knownHosts.any { it.fingerprint == d.fingerprint } }
-        val trusted = dest != null && key.knownHosts.any { it.fingerprint == dest.fingerprint && it.trusted }
+        // Known and trusted per laptop: pairing another laptop inherits nothing.
+        val hosts = key.knownHosts.filter { it.appliesTo(laptop) }
+        val known = dest?.let { d -> hosts.any { it.fingerprint == d.fingerprint } }
+        val trusted = dest != null && hosts.any { it.fingerprint == dest.fingerprint && it.trusted }
         val hostSlot = dest?.let { laptop.idHex + ":" + key.idHex + ":" + it.fingerprint }
         val sinceHostApproval = hostSlot?.let { h -> synchronized(this) { hostApproved[h] } }
             ?.let { (now() - it).coerceAtLeast(0) }
@@ -273,7 +290,7 @@ class SshResponder(
             approver.ask(view(why), crypto) { ok, approval ->
                 when {
                     ok == true && approval != null -> {
-                        if (dest != null) remember(key, dest, approval.trustAlways)
+                        if (dest != null) remember(key, laptop, dest, approval.trustAlways)
                         if (hostSlot != null) synchronized(this) { hostApproved[hostSlot] = now() }
                         sign(key, req, approval.authenticated, reply, retry = null) { o, w -> event(o, w ?: why) }
                     }

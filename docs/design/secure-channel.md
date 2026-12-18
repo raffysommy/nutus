@@ -36,7 +36,7 @@ sequenceDiagram
     P->>P: check the ML-KEM key against the QR hash
     Note over L,P: PSK = HKDF(pairing secret, ML-KEM shared secret)
     L->>L: user confirms the phone's name
-    P->>P: user confirms the laptop's name
+    P->>P: user confirms the laptop's name<br/>with fingerprint or PIN
     L->>P: PairConfirm (accepted)
     P->>L: PairConfirm (accepted, advertising key)
     Note over L,P: OS bonding (LE Secure Connections)<br/>at the first encrypted access
@@ -47,6 +47,12 @@ sequenceDiagram
   QR code; the laptop learns the phone's static keys.
 - The QR code carries only the SHA-256 of the laptop's 1,184-byte ML-KEM
   key, to stay easy to scan; the full key follows in the handshake.
+- The phone accepts only after the owner's biometric or screen lock
+  (`BiometricPrompt`, strong biometric or device credential), and refuses to
+  pair without a screen lock: an unlocked phone in someone else's hand
+  cannot add their laptop. It warns when another paired laptop has the same
+  name (a laptop chooses its own), and logs each pairing with a
+  notification that stays until dismissed.
 - Each side keeps the pairing only when both users accept. The phone's
   `PairConfirm` carries its advertising key, from which the laptop
   recognises the phone later.

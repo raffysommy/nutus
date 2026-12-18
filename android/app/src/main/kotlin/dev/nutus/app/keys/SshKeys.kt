@@ -13,6 +13,7 @@ import android.security.keystore.UserNotAuthenticatedException
 import android.security.keystore.KeyProtection
 import android.util.Base64
 import dev.nutus.core.SshHost
+import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.importCanonicalPkcs8
 import dev.nutus.core.importCertificate
 import dev.nutus.core.importEd25519Sign
@@ -289,20 +290,34 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
         save()
     }
 
-    /** Adds a host to a key's known hosts, or sets its trust-always flag. */
+    /**
+     * Adds a host to a key's known hosts for one laptop, or sets its
+     * trust-always flag there. An entry from before per-laptop hosts stays
+     * as it is.
+     */
     @Synchronized
-    fun remember(key: SshKey, host: SshHost, trust: Boolean) = update(key.idHex) { k ->
-        val others = k.knownHosts.filter { it.fingerprint != host.fingerprint }
-        val old = k.knownHosts.firstOrNull { it.fingerprint == host.fingerprint }
-        others + KnownHost(host.fingerprint, host.key, old?.since ?: (System.currentTimeMillis() / 1000), trust || old?.trusted == true)
+    fun remember(key: SshKey, laptop: PairedLaptop, host: SshHost, trust: Boolean) = update(key.idHex) { k ->
+        val mine = { h: KnownHost -> h.fingerprint == host.fingerprint && h.laptop == laptop.fingerprint }
+        val old = k.knownHosts.firstOrNull(mine)
+        k.knownHosts.filterNot(mine) +
+            KnownHost(host.fingerprint, host.key, old?.since ?: (System.currentTimeMillis() / 1000), trust || old?.trusted == true, laptop.fingerprint)
     }
 
     @Synchronized
-    fun forgetHost(idHex: String, fingerprint: String) = update(idHex) { k -> k.knownHosts.filter { it.fingerprint != fingerprint } }
+    fun forgetHost(idHex: String, fingerprint: String, laptop: String?) = update(idHex) { k ->
+        k.knownHosts.filterNot { it.fingerprint == fingerprint && it.laptop == laptop }
+    }
 
     @Synchronized
-    fun untrust(idHex: String, fingerprint: String) = update(idHex) { k ->
-        k.knownHosts.map { if (it.fingerprint == fingerprint) it.copy(trusted = false) else it }
+    fun untrust(idHex: String, fingerprint: String, laptop: String?) = update(idHex) { k ->
+        k.knownHosts.map { if (it.fingerprint == fingerprint && it.laptop == laptop) it.copy(trusted = false) else it }
+    }
+
+    /** Drops every host approved from a laptop that is no longer paired. */
+    @Synchronized
+    fun forgetLaptop(fingerprint: String) {
+        keys = keys.map { s -> Stored(s.key.copy(knownHosts = s.key.knownHosts.filterNot { it.laptop == fingerprint }), s.attestation, s.wrapped) }
+        save()
     }
 
     private fun update(idHex: String, hosts: (SshKey) -> List<KnownHost>) {
@@ -428,7 +443,10 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
                     spki = b64(o.getString("spki")),
                     knownHosts = (0 until hosts.length()).map { j ->
                         val h = hosts.getJSONObject(j)
-                        KnownHost(h.getString("fingerprint"), b64(h.getString("key")), h.getLong("since"), h.getBoolean("trusted"))
+                        KnownHost(
+                            h.getString("fingerprint"), b64(h.getString("key")), h.getLong("since"), h.getBoolean("trusted"),
+                            h.optString("laptop").takeIf { it.isNotEmpty() },
+                        )
                     },
                     retiring = o.optBoolean("retiring", false),
                 ),
@@ -466,6 +484,7 @@ class SshKeys(private val vault: Vault, private val forceWrapped: () -> Boolean 
                             k.knownHosts.map {
                                 JSONObject().put("fingerprint", it.fingerprint).put("key", b64(it.key))
                                     .put("since", it.since).put("trusted", it.trusted)
+                                    .apply { it.laptop?.let { l -> put("laptop", l) } }
                             },
                         ),
                     )

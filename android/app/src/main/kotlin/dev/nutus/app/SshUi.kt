@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import dev.nutus.app.keys.SshKeys
 import dev.nutus.app.service.Nutus
 import dev.nutus.app.service.UiState
+import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.proto.Alg
 import dev.nutus.core.proto.Protection
 import dev.nutus.core.proto.KeyOrigin
@@ -129,7 +130,7 @@ fun KeysTab(s: UiState) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.ssh_hosts_explain), style = MaterialTheme.typography.bodySmall)
                     if (k.knownHosts.isEmpty()) Text(stringResource(R.string.none))
-                    for (h in k.knownHosts) HostRow(k, h)
+                    for (h in k.knownHosts) HostRow(k, h, s.laptops)
                 }
             },
             confirmButton = { TextButton(onClick = { hosts = null }) { Text(stringResource(R.string.close)) } },
@@ -186,15 +187,21 @@ private fun KeyCard(k: SshKey, onHosts: () -> Unit, onRemove: () -> Unit) {
 }
 
 @Composable
-private fun HostRow(k: SshKey, h: KnownHost) {
+private fun HostRow(k: SshKey, h: KnownHost, laptops: List<PairedLaptop>) {
     Column {
         Text(h.fingerprint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+        // Known hosts and trust-always rules count for one laptop each.
+        val from = h.laptop?.let { fp -> laptops.firstOrNull { it.fingerprint == fp }?.name ?: fp }
+        Text(
+            if (from != null) stringResource(R.string.ssh_host_from, from) else stringResource(R.string.ssh_host_from_legacy),
+            style = MaterialTheme.typography.bodySmall,
+        )
         if (h.trusted) Text(stringResource(R.string.ssh_trusted), style = MaterialTheme.typography.bodySmall)
         Row {
             if (h.trusted) {
-                TextButton(onClick = { Nutus.service?.untrustHost(k.idHex, h.fingerprint) }) { Text(stringResource(R.string.ssh_untrust)) }
+                TextButton(onClick = { Nutus.service?.untrustHost(k.idHex, h.fingerprint, h.laptop) }) { Text(stringResource(R.string.ssh_untrust)) }
             }
-            TextButton(onClick = { Nutus.service?.forgetHost(k.idHex, h.fingerprint) }) { Text(stringResource(R.string.forget)) }
+            TextButton(onClick = { Nutus.service?.forgetHost(k.idHex, h.fingerprint, h.laptop) }) { Text(stringResource(R.string.forget)) }
         }
     }
 }
