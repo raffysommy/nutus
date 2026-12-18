@@ -180,7 +180,7 @@ sign-response = { 0 => bstr } / failure
 
 totp-request = {
   0 => key-id,               ; account
-  1 => tstr,                 ; origin, as seen by the browser extension
+  1 => tstr .size (1..512),  ; origin, as seen by the browser extension
 }
 
 totp-response = {

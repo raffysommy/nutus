@@ -20,6 +20,19 @@ use super::types::{
 /// Largest encoded message: one Noise message (65535 bytes) minus its tag.
 pub const MAX_MESSAGE_LEN: usize = 65_535 - 16;
 
+/// Longest TOTP origin (`scheme://host[:port]`; a DNS name is at most 253
+/// bytes). The phone logs it, so it must not be able to fill the log.
+pub const MAX_ORIGIN_LEN: usize = 512;
+
+fn check_origin(field: &str, origin: &str) -> Result<()> {
+    if origin.is_empty() || origin.len() > MAX_ORIGIN_LEN {
+        return Err(CodecError::OutOfRange {
+            field: field.into(),
+        });
+    }
+    Ok(())
+}
+
 /// Errors from encoding or decoding.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
@@ -485,6 +498,7 @@ fn encode_body(msg: &Message) -> Result<Value> {
         }
         Message::TotpRequest(t) => {
             check_len("totp-request.0", &t.account_id, ID_LEN)?;
+            check_origin("totp-request.1", &t.origin)?;
             let mut m = MapWriter::new();
             m.bytes(0, &t.account_id).text(1, &t.origin);
             m.finish()
@@ -597,9 +611,11 @@ fn decode_body(type_id: u64, id: &[u8], body: &Value) -> Result<Message> {
         }
         32 => {
             let r = MapReader::new("totp-request", body)?;
+            let origin = r.text(1)?;
+            check_origin("totp-request.1", &origin)?;
             Message::TotpRequest(TotpRequest {
                 account_id: r.fixed_bytes(0, ID_LEN)?,
-                origin: r.text(1)?,
+                origin,
             })
         }
         33 => {
