@@ -252,6 +252,8 @@ def verify_pair(v):
     check(res.write_message(h(msgs[1]["payload"])) == f2[1089:], f"{name}: pair-2")
     check(ini.read_message(f2[1089:]) == h(msgs[1]["payload"]), f"{name}: pair-2 read")
     check(ini.get_handshake_hash().hex() == v["handshake_hash"], f"{name}: handshake hash")
+    code = int.from_bytes(hkdf_sha256(bytes(32), ini.get_handshake_hash(), b"nutus/1/pair-code", 4), "big") % 1_000_000
+    check(f"{code:06d}" == v["pairing_code"], f"{name}: pairing code")
     verify_transport(v, ini, res)
 
 

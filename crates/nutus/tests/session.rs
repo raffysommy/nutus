@@ -36,11 +36,18 @@ async fn pair(
     let phone_task = async {
         phone.pair(&qr, &p, phone_accepts).await;
     };
+    let laptop_code = Arc::new(Mutex::new(None));
+    let seen = laptop_code.clone();
     let laptop_task = pairing::respond(&laptop, &offer, &l, |info| async move {
         assert_eq!(info.name, "Pixel 9");
+        *seen.lock().unwrap() = Some(info.code);
         laptop_accepts
     });
     let ((), r) = tokio::join!(phone_task, laptop_task);
+    // The code the laptop asks for is the one the phone shows.
+    let code = laptop_code.lock().unwrap().clone().unwrap();
+    assert_eq!(code.len(), 6);
+    assert_eq!(phone.pairing_code.as_deref(), Some(code.as_str()));
     (laptop, phone, r)
 }
 

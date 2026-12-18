@@ -81,6 +81,10 @@ pub struct PhoneInfo {
     pub name: String,
     /// SHA-256 of the phone's X25519 key, for display.
     pub fingerprint: String,
+    /// The 6-digit code from this handshake ([`pair::pairing_code`]): the
+    /// user's phone shows the same one only if it is the device that
+    /// answered. Anyone who saw the QR code can answer.
+    pub code: String,
 }
 
 /// A completed pairing, to be stored.
@@ -125,6 +129,7 @@ where
     let info = PhoneInfo {
         name: phone.payload.phone_name.clone(),
         fingerprint: fingerprint(&phone.peer.x25519),
+        code: pair::pairing_code(session.handshake_hash()),
     };
 
     // Ask our user while listening for the phone's decision: a rejection on

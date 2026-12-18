@@ -8,6 +8,7 @@ import dev.nutus.core.Peer
 import dev.nutus.core.Session
 import dev.nutus.core.decodeEnvelope
 import dev.nutus.core.encodeEnvelope
+import dev.nutus.core.pairingCode
 import dev.nutus.core.proto.Envelope
 import dev.nutus.core.proto.HelloAck
 import dev.nutus.core.proto.Message
@@ -40,7 +41,8 @@ sealed interface LinkEvent {
     data class SessionStarted(val laptop: PairedLaptop, val rekey: Boolean) : LinkEvent
 
     /** Pairing reached the confirmation step: ask the user, then call [PhoneLink.decide]. */
-    data class ConfirmPairing(val laptopName: String, val fingerprint: String) : LinkEvent
+    /** `code`: shown to the user, who types it on the laptop. */
+    data class ConfirmPairing(val laptopName: String, val fingerprint: String, val code: String) : LinkEvent
 
     /** Both sides accepted; store the laptop. */
     data class Paired(val laptop: PairedLaptop) : LinkEvent
@@ -146,7 +148,7 @@ class PhoneLink(
         pairing = null
         val r = p.finish(frame)
         paired = r
-        events(LinkEvent.ConfirmPairing(r.laptopName, fingerprint(r.laptop.x25519)))
+        events(LinkEvent.ConfirmPairing(r.laptopName, fingerprint(r.laptop.x25519), pairingCode(r.session.handshakeHash())))
     }
 
     private fun session1(frame: ByteArray) {

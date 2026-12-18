@@ -320,6 +320,12 @@ class MainActivity : ComponentActivity() {
                         if (c.duplicate) {
                             Text(stringResource(R.string.confirm_duplicate, c.laptopName), color = MaterialTheme.colorScheme.error)
                         }
+                        Text(stringResource(R.string.confirm_code))
+                        Text(
+                            c.code.chunked(3).joinToString(" "),
+                            style = MaterialTheme.typography.displaySmall,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        )
                         Text(stringResource(R.string.confirm_text, c.laptopName, c.fingerprint))
                     }
                 },

@@ -62,7 +62,8 @@
           "frame": "05a28da808cee69c14939da8af1e0d448f4cfac14ca77ffe54b332a4cb4ad73a1ffd2faed412b7aed673c6eaa1917d6a"
         }
       ],
-      "handshake_hash": "e494237c7646d52667ab5d93789db9844941dc424b3e6d826ea5c02f85839ef6"
+      "handshake_hash": "e494237c7646d52667ab5d93789db9844941dc424b3e6d826ea5c02f85839ef6",
+      "pairing_code": "467134"
     }
   ]
 }

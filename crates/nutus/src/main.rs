@@ -838,7 +838,6 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
     warn_if_bredr(&adapter).await;
     let offer = Offer::new(&identity, &name, ntfy)?;
     let text = offer.qr.to_text()?;
-    tracing::debug!(qr = text, "pairing code");
     let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M)?;
     let image = code
         .render::<qrcode::render::unicode::Dense1x2>()
@@ -880,13 +879,29 @@ async fn pair(paths: Paths, name: Option<String>, ntfy: &str) -> Result<(), Erro
             "Phone \"{}\" (key {}) wants to pair.",
             info.name, info.fingerprint
         );
-        blocking(|| {
+        // Anyone who saw the QR code can answer it: the code proves that the
+        // device that answered is the phone in your hand.
+        let want = info.code;
+        blocking(move || {
             use std::io::Write;
-            print!("Pair with it? [y/N] ");
+            print!("Type the 6-digit code your phone shows (nothing to refuse): ");
             let _ = std::io::stdout().flush();
             let mut line = String::new();
-            std::io::stdin().read_line(&mut line).is_ok()
-                && matches!(line.trim(), "y" | "Y" | "yes")
+            if std::io::stdin().read_line(&mut line).is_err() {
+                return false;
+            }
+            let typed: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            if typed.is_empty() {
+                return false;
+            }
+            let same = typed == want;
+            if !same {
+                println!(
+                    "That is not this pairing's code. If your phone shows no code, another \
+                     device answered the QR code: pair again where no one can see the screen."
+                );
+            }
+            same
         })
         .await
         .unwrap_or(false)
