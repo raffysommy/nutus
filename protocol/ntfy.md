@@ -94,8 +94,10 @@ The receiver of a `oneway` frame (`noise.md`) knows the sender from the
 topic it read the frame from: each topic belongs to one pairing. Then, on the decoded envelope:
 
 1. `ts` within ±120 s of the receiver's clock, else `stale`.
-2. The phone: `id` not seen in the past 240 s (twice the window), else
-   `replay`; ids are remembered for 240 s.
+2. The phone: `id` not seen while a frame with it could still be fresh,
+   else `replay`. An id is remembered until its `ts` leaves the window
+   (`ts` + 120 s on the receiver's clock), and the phone keeps the list
+   across restarts.
 3. The laptop: the response's `id` is that of a request still waiting, and
    is accepted once; anything else is dropped.
 

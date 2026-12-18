@@ -375,11 +375,12 @@ def verify_ntfy(protocol):
         if abs(v["ts"] - v["now"]) > 120:
             got = "stale"
         else:
-            seen = {k: at for k, at in seen.items() if v["now"] - at < 240}
+            # An id is remembered while a frame with its ts is still fresh.
+            seen = {k: exp for k, exp in seen.items() if v["now"] <= exp}
             if v["id"] in seen:
                 got = "replay"
             else:
-                seen[v["id"]] = v["now"]
+                seen[v["id"]] = v["ts"] + 120
                 got = None
         check(got == v.get("error"), f"ntfy: replay step {i}: got {got}")
     for v in data["endpoints"]:

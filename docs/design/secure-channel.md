@@ -130,8 +130,10 @@ approval policy depends on it.
 pub enum TransportKind { Ble, Ntfy, Loopback }
 ```
 
-`Loopback` exists for tests. Requests expire after 30 s over Bluetooth and
-60 s over ntfy; the phone refuses expired requests.
+`Loopback` exists for tests. The laptop gives up on a request after 30 s
+over Bluetooth and 60 s over ntfy. Over ntfy the phone refuses requests whose
+timestamp is more than 120 s from its clock, and answers each request id
+once, even across a restart (`protocol/ntfy.md`, "Checks").
 
 ### Bluetooth LE (primary)
 

@@ -106,6 +106,29 @@ class NtfyLinkJvmTest {
     }
 
     @Test
+    fun aRestartDoesNotAnswerTwice() {
+        val file = kotlin.io.path.createTempFile("ntfy-seen").toFile().also { it.delete() }
+        try {
+            fun restarted() = NtfyLink(
+                identity = phone,
+                laptops = { listOf(laptop) },
+                requests = RequestHandler { _, _, _, reply -> reply(Message.Pong) },
+                post = { l, topic, frame -> posted += Triple(l.ntfy, topic, frame) },
+                fetch = { _, _, _ -> emptyList() },
+                now = { clock },
+                seenFile = file,
+            )
+            val f = request(Message.Ping, id = 11)
+            assertEquals(NtfyOutcome.ANSWERED, restarted().onFrame(laptop.idHex, f))
+            clock += 60
+            assertEquals(NtfyOutcome.STALE_OR_REPLAYED, restarted().onFrame(laptop.idHex, f))
+            assertEquals(1, posted.size)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun staleReplayedForgedAndMisdirectedAreDropped() {
         val f = request(Message.Ping, id = 5)
         assertEquals(NtfyOutcome.ANSWERED, link.onFrame(laptop.idHex, f))
