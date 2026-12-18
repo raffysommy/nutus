@@ -73,7 +73,12 @@ class AuditLog(private val context: Context) {
                     .setSmallIcon(dev.nutus.app.R.drawable.ic_notification)
                     .apply {
                         if (e.namespace != null) {
-                            setContentTitle(context.getString(R.string.git_signed_title, e.key))
+                            val title = when (e.namespace) {
+                                "openpgp" -> R.string.pgp_signed_title
+                                "pkcs11" -> R.string.pkcs11_signed_title
+                                else -> R.string.git_signed_title
+                            }
+                            setContentTitle(context.getString(title, e.key))
                             setContentText(context.getString(R.string.git_signed_text, e.laptop))
                         } else {
                             setContentTitle(context.getString(R.string.ssh_signed_title, e.key))

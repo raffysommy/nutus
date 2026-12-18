@@ -120,7 +120,12 @@ open_enum!(
     PayloadKind {
         Ssh = "ssh",
         Sshsig = "sshsig",
+        /// A bare digest. Retired: the phone refuses it, since it cannot
+        /// tell a commit signature from a certification.
         OpenPgp = "openpgp",
+        /// A v4 signature's hashed part plus the hash state of the data
+        /// before it; the phone finishes the hash and reads the type.
+        OpenPgpV4 = "openpgp-v4",
         Pkcs11 = "pkcs11",
     }
 );
@@ -361,7 +366,7 @@ fn is_zero(v: &u32) -> bool {
     *v == 0
 }
 
-/// `{0: kind, 1: data, ? 2: hash-alg}`.
+/// `{0: kind, 1: data, ? 2: hash-alg, ? 3: hash-state}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SignPayload {
@@ -370,6 +375,26 @@ pub struct SignPayload {
     pub data: Vec<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash_alg: Option<String>,
+    /// `openpgp-v4` only: the hash of the signed data, paused before the
+    /// signature's hashed part (`data`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash_state: Option<HashState>,
+}
+
+/// A SHA-2 computation paused after whole blocks:
+/// `{0: chaining value, 1: bytes hashed, 2: tail}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct HashState {
+    /// The chaining value, as big-endian words (32 bytes for SHA-256, 64
+    /// for SHA-384 and SHA-512).
+    #[serde(with = "hexser")]
+    pub state: Vec<u8>,
+    /// Bytes already compressed into it: a multiple of the block size.
+    pub hashed: u64,
+    /// The data after those blocks, shorter than one block.
+    #[serde(with = "hexser")]
+    pub tail: Vec<u8>,
 }
 
 /// One `session-bind@openssh.com` message.

@@ -12,16 +12,19 @@ evaluates.
 
 ## Key purposes
 
-Purpose separation is a security requirement, not a convenience. An
-OpenPGP request is a bare digest: if the same key also did SSH
-authentication, a compromised laptop could submit the hash of an SSH
-session as an "OpenPGP digest" and log in somewhere.
+Purpose separation is a security requirement, not a convenience. The phone
+does not see the data behind an OpenPGP or PKCS#11 signature: if the same
+key also did SSH authentication, a compromised laptop could submit the hash
+of an SSH session as an "OpenPGP digest" and log in somewhere. Within the
+`openpgp` purpose, the phone reads the signature type from the hashed part
+it finishes hashing, so a commit signature cannot turn into a key
+certification or binding.
 
 | Purpose | Default algorithm | Signs only |
 | --- | --- | --- |
 | `ssh-auth` | ECDSA P-256 | SSH agent sign requests, never SSHSIG blobs |
 | `git-ssh` | ECDSA P-256 | SSHSIG blobs with namespace `git` |
-| `openpgp` | ECDSA P-256 | OpenPGP digests |
+| `openpgp` | ECDSA P-256 | OpenPGP v4 signatures (the phone finishes the hash) |
 | `pkcs11` | ECDSA P-256, or imported RSA | PKCS#11 digests |
 | `fido` | ECDSA P-256, one key per credential | CTAP2 authenticator data and client data hash, for its own site |
 | `totp` | HMAC-SHA1/256/512, per `otpauth` URI | TOTP counters |
@@ -71,7 +74,8 @@ last unlocked and what was approved recently.
 | SSH login, known host | Automatic if the phone was unlocked in the last hour; otherwise ask | Ask, then 5 minutes for that key and host |
 | SSH login, new host, unknown destination or forwarded agent | Ask, showing the verified host key and hops | Ask, showing the verified host key and hops |
 | SSH login, host marked *trust always* | Automatic | Automatic |
-| Git signature (SSH or OpenPGP), PKCS#11 signature | Automatic if the phone was unlocked in the last hour; otherwise one approval opens 10 minutes | Ask, then 10 minutes |
+| Git signature (SSH, or OpenPGP over a document), PKCS#11 signature | Automatic if the phone was unlocked in the last hour; otherwise one approval opens 10 minutes | Ask, then 10 minutes |
+| OpenPGP certification, key binding or revocation | Ask, every time, with a warning | Ask, every time |
 | TOTP code for an allow-listed origin | Automatic if the phone was unlocked in the last hour | Refused |
 | Passkey registration or sign-in | Ask, every time | Refused |
 | Key import or rotation | Ask | Refused |

@@ -889,6 +889,83 @@ def gpg_colons(home, *args, data=None):
     return [l.split(":") for l in r.stdout.decode().splitlines()]
 
 
+
+# The phone finishes the hash from the laptop's paused state: an independent
+# SHA-2 compression (FIPS 180-4), checked against hashlib below.
+def _sha2_k(n, bits):
+    primes = [p for p in range(2, 410) if all(p % d for d in range(2, int(p ** 0.5) + 1))][:n]
+    def root(p, e):
+        lo, hi = 0, p << (bits * e)  # integer cube root of p * 2^(3*bits)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if mid ** 3 <= p << (3 * bits):
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+    return [root(p, 1) & ((1 << bits) - 1) for p in primes]
+
+
+SHA2 = {
+    "sha256": dict(w=32, block=64, rounds=64, lenb=8, out=32,
+                   s=((2, 13, 22), (6, 11, 25), (7, 18, 3), (17, 19, 10))),
+    "sha384": dict(w=64, block=128, rounds=80, lenb=16, out=48,
+                   s=((28, 34, 39), (14, 18, 41), (1, 8, 7), (19, 61, 6))),
+    "sha512": dict(w=64, block=128, rounds=80, lenb=16, out=64,
+                   s=((28, 34, 39), (14, 18, 41), (1, 8, 7), (19, 61, 6))),
+}
+for _p in SHA2.values():
+    _p["k"] = _sha2_k(_p["rounds"], _p["w"])
+
+
+def sha2_compress(name, state, blocks):
+    p = SHA2[name]
+    w, mask, (S0, S1, s0, s1) = p["w"], (1 << p["w"]) - 1, p["s"]
+    rotr = lambda x, n: ((x >> n) | (x << (w - n))) & mask
+    ws = w // 8
+    h = [int.from_bytes(state[i:i + ws], "big") for i in range(0, len(state), ws)]
+    for off in range(0, len(blocks), p["block"]):
+        blk = blocks[off:off + p["block"]]
+        m = [int.from_bytes(blk[i:i + ws], "big") for i in range(0, p["block"], ws)]
+        for t in range(16, p["rounds"]):
+            a = rotr(m[t - 15], s0[0]) ^ rotr(m[t - 15], s0[1]) ^ (m[t - 15] >> s0[2])
+            b = rotr(m[t - 2], s1[0]) ^ rotr(m[t - 2], s1[1]) ^ (m[t - 2] >> s1[2])
+            m.append((m[t - 16] + a + m[t - 7] + b) & mask)
+        a, b, c, d, e, f, g, hh = h
+        for t in range(p["rounds"]):
+            t1 = (hh + (rotr(e, S1[0]) ^ rotr(e, S1[1]) ^ rotr(e, S1[2])) + ((e & f) ^ (~e & g))
+                  + p["k"][t] + m[t]) & mask
+            t2 = ((rotr(a, S0[0]) ^ rotr(a, S0[1]) ^ rotr(a, S0[2])) + ((a & b) ^ (a & c) ^ (b & c))) & mask
+            a, b, c, d, e, f, g, hh = (t1 + t2) & mask, a, b, c, (d + t1) & mask, e, f, g
+        h = [(x + y) & mask for x, y in zip(h, (a, b, c, d, e, f, g, hh))]
+    return b"".join(x.to_bytes(ws, "big") for x in h)
+
+
+def sha2_finish(name, state, hashed, tail, rest):
+    p = SHA2[name]
+    data = tail + rest
+    total = hashed + len(data)
+    data += b"\x80" + b"\0" * ((p["block"] - p["lenb"] - 1 - len(data)) % p["block"])
+    data += (total * 8).to_bytes(p["lenb"], "big")
+    return sha2_compress(name, state, data)[:p["out"]]
+
+
+SHA2_IV = {
+    "sha256": bytes.fromhex("6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19"),
+    "sha384": bytes.fromhex("cbbb9d5dc1059ed8629a292a367cd5079159015a3070dd17152fecd8f70e5939"
+                            "67332667ffc00b318eb44a8768581511db0c2e0d64f98fa747b5481dbefa4fa4"),
+    "sha512": bytes.fromhex("6a09e667f3bcc908bb67ae8584caa73b3c6ef372fe94f82ba54ff53a5f1d36f1"
+                            "510e527fade682d19b05688c2b3e6c1f1f83d9abfb41bd6b5be0cd19137e2179"),
+}
+
+
+def pgp_paused(name, prefix):
+    """The laptop's paused hash of `prefix`: whole blocks compressed, the rest kept."""
+    block = SHA2[name]["block"]
+    whole = len(prefix) // block * block
+    return sha2_compress(name, SHA2_IV[name], prefix[:whole]), whole, prefix[whole:]
+
+
 def verify_openpgp(protocol):
     data = json.loads((protocol / "vectors" / "openpgp.json").read_text())
     keys = {}
@@ -902,10 +979,34 @@ def verify_openpgp(protocol):
                                               serialization.PublicFormat.SubjectPublicKeyInfo)
         check(spki == h(k["spki"]), f"openpgp: {k['name']}: pkcs8 matches spki")
         keys[k["name"]] = k
+    for name in SHA2:
+        for n in (0, 55, 56, 64, 111, 112, 128, 300):
+            msg = bytes(range(256)) * 2
+            st, hashed, tail = pgp_paused(name, msg[:n // 2])
+            check(sha2_finish(name, st, hashed, tail, msg[n // 2:n]) == hashlib.new(name, msg[:n]).digest(),
+                  f"openpgp: independent {name} over {n} bytes")
     for group in ("certificates", "signatures"):
         for v in data[group]:
             k = keys[v["key"]]
             hash_name = v.get("hash", PGP_HASH.get(k["alg"], "sha256"))
+            # What the phone gets: the hashed part (v4, the signature type) and
+            # the data's hash paused before it. It finishes the hash itself.
+            part, hs = h(v["hashed_part"]), v["hash_state"]
+            if group == "signatures":
+                prefix = h(v["data"])
+            else:
+                body = pgp_key_body(h(k["spki"]), k["created"])
+                uid = v["user_id"].encode()
+                prefix = (b"\x99" + len(body).to_bytes(2, "big") + body + b"\xb4"
+                          + len(uid).to_bytes(4, "big") + uid)
+            check(pgp_paused(hash_name, prefix) == (h(hs["state"]), hs["hashed"], h(hs["tail"])),
+                  f"openpgp: {group} {v['key']}: paused hash")
+            check(part[0] == 4 and part[1] == (0x13 if group == "certificates" else 0x00)
+                  and int.from_bytes(part[4:6], "big") == len(part) - 6,
+                  f"openpgp: {group} {v['key']}: hashed part and signature type")
+            trailer = b"\x04\xff" + len(part).to_bytes(4, "big")
+            check(sha2_finish(hash_name, h(hs["state"]), hs["hashed"], h(hs["tail"]), part + trailer)
+                  == h(v["digest"]), f"openpgp: {group} {v['key']}: phone-side digest")
             si = pgp_sign_input(k["alg"], hash_name, h(v["digest"]))
             check(si is not None and si.hex() == v.get("sign_input", si.hex()),
                   f"openpgp: {group} {v['key']}: sign input")

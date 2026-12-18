@@ -96,7 +96,7 @@ keys and reject unknown types and non-canonical encodings.
 | 3, 4 | `Ping` / `Pong` | either | liveness |
 | 5 | `PairConfirm` | both | acceptance; the phone's advertising key |
 | 16, 17 | `ListKeys` / `Keys` | laptop → phone / back | public keys with id, algorithm, purpose, protection, storage, origin, label |
-| 18, 19 | `SignRequest` / `SignResponse` | laptop → phone / back | key, purpose, payload (`ssh`, `sshsig`, `openpgp` or `pkcs11`), flags, session bindings, context / signature or failure |
+| 18, 19 | `SignRequest` / `SignResponse` | laptop → phone / back | key, purpose, payload (`ssh`, `sshsig`, `openpgp-v4` or `pkcs11`; `openpgp` is retired), flags, session bindings, context / signature or failure |
 | 32, 33 | `TotpRequest` / `TotpResponse` | laptop → phone / back | account, origin / code, validity |
 | 48, 49 | `ImportKey` / `ImportResult` | laptop → phone / back | PKCS#8 key, purpose / key id, protection achieved |
 | 50, 51 | `RotateKey` / `RotateResult` | laptop → phone / back | key to replace / new key, hosts the old one served |

@@ -110,9 +110,11 @@ signatures automatically does not open SSH access.
 
 - **Signing:** Git runs `nutus-gpg --status-fd=2 -bsau <keyid>`. The shim
   builds a v4 signature packet (binary document, SHA-256, creation time and
-  issuer fingerprint), sends its digest as a `SignRequest` of purpose
-  `openpgp`, checks the phone's signature against the key, and writes the
-  armoured signature and `[GNUPG:] SIG_CREATED`.
+  issuer fingerprint) and sends a `SignRequest` of purpose `openpgp` and
+  kind `openpgp-v4`: the packet's hashed part, and the SHA-2 hash of the
+  signed data paused before it (chaining value, bytes hashed, tail). It
+  checks the phone's signature against the key, and writes the armoured
+  signature and `[GNUPG:] SIG_CREATED`.
 - **Everything else** (`--verify` and other arguments) runs the system
   `gpg`, so `git log --show-signature` keeps working.
 - **Encoding:** `nutus-core::openpgp`, deterministic and pinned by
@@ -122,9 +124,16 @@ signatures automatically does not open SSH access.
   creation time stored once (it is part of the fingerprint), a user ID and a
   self-certification signed on the phone. `nutus gpg export` prints it for
   GitHub.
-- **The phone** sees only a digest, and says so on the approval screen, with
-  the commit subject and directory as reported by the laptop. It refuses a
-  digest of the wrong hash or length.
+- **The phone** parses the hashed part (version 4, the key's algorithm and
+  hash, the subpacket length), appends the v4 trailer and finishes the hash
+  itself, so the signature type it reads is the one it signs. A binary or
+  text document signature (types 0x00, 0x01) follows the Git policy; any
+  other type (a certification, key binding, revocation) changes or vouches
+  for keys, and always asks, with the type named on the approval screen and
+  a warning. The type and hash are shown as verified; what the data is (the
+  commit subject and directory) is reported by the laptop. A bare digest
+  (kind `openpgp`, nutus 0.2.0 and earlier) is refused: it could be any
+  signature type.
 
 ### Bursts
 

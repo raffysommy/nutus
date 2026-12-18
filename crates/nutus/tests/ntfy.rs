@@ -586,6 +586,7 @@ async fn a_large_forwarded_rsa_login_goes_through() {
             kind: PayloadKind::Ssh,
             data: vec![3; 64 + 1 + 4 + 32 + 4 + 14 + 4 + 50 + 1 + 4 + 12 + 4 + 535 + 4 + 51],
             hash_alg: None,
+            hash_state: None,
         },
         flags: 4,
         session_binds: (1..=4).map(bind).collect(),

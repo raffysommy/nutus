@@ -329,6 +329,7 @@ async fn sign(ctx: &Ctx, conn: &Conn, body: &[u8]) -> Result<Vec<u8>, String> {
             },
             data: data.to_vec(),
             hash_alg: None,
+            hash_state: None,
         },
         flags,
         session_binds: if sshsig {

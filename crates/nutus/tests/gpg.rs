@@ -19,7 +19,7 @@ use nutus::pairing::{self, Offer};
 use nutus::transport::loopback;
 use nutus_core::hybrid::StaticIdentity;
 use nutus_core::msg::{Alg, KeyInfo, KeyOrigin, Protection, Purpose, Storage};
-use nutus_core::openpgp::{self, PublicKey, SigBuilder};
+use nutus_core::openpgp::{self, PgpRequest, PublicKey, SigBuilder};
 use p256::pkcs8::EncodePublicKey;
 use tokio::sync::{mpsc, watch};
 
@@ -111,13 +111,14 @@ async fn openpgp_key(sock: &std::path::Path) -> KeyView {
         .unwrap()
 }
 
-async fn sign(sock: &std::path::Path, key: &str, digest: &[u8], hash: &str) -> api::Response {
+async fn sign(sock: &std::path::Path, key: &str, req: &PgpRequest, hash: &str) -> api::Response {
     api::call(
         sock,
         &Request::PgpSign {
             key: key.into(),
-            digest: hex::encode(digest),
+            hashed_part: hex::encode(&req.hashed_part),
             hash: hash.into(),
+            state: req.state.clone(),
             context: vec![("client".into(), "test".into())],
         },
     )
@@ -137,13 +138,13 @@ async fn init(sock: &std::path::Path, config: &std::path::Path) -> (Entry, Strin
     .unwrap();
     let uid = "Test User <test@nutus.invalid>";
     let b = SigBuilder::certification(&key, 1_700_000_500);
-    let digest = b.digest_user_id(&key, uid).unwrap();
-    let r = sign(sock, &k.id, &digest, b.hash().name()).await;
+    let req = b.request_user_id(&key, uid).unwrap();
+    let r = sign(sock, &k.id, &req, b.hash().name()).await;
     assert!(r.ok, "{:?}", r.error);
     let raw = hex::decode(r.signature.unwrap()).unwrap();
     let cert = openpgp::armor(
         openpgp::ARMOR_PUBLIC_KEY,
-        &openpgp::certificate(&key, uid, &b.packet(&digest, &raw).unwrap()),
+        &openpgp::certificate(&key, uid, &b.packet(&req.digest, &raw).unwrap()),
     );
     let entry = Entry {
         fingerprint: key.fingerprint_hex(),
@@ -256,13 +257,28 @@ async fn nutus_gpg_signs_as_git_asks_and_gpg_verifies() {
 
 #[tokio::test]
 async fn pgp_sign_only_with_openpgp_keys_and_the_right_hash() {
-    let (_dir, sock, _phone) = daemon(true).await;
+    let (_dir, sock, phone) = daemon(true).await;
     let k = openpgp_key(&sock).await;
-    assert!(sign(&sock, &k.id, &[1; 32], "sha256").await.ok);
-    let wrong_hash = sign(&sock, &k.id, &[1; 64], "sha512").await;
+    let key = PublicKey::from_spki(
+        Alg::from_text(&k.alg),
+        &hex::decode(k.spki.as_ref().unwrap()).unwrap(),
+        1_700_000_000,
+    )
+    .unwrap();
+    let doc = SigBuilder::binary(&key, 1_700_000_600)
+        .request_document(b"a commit")
+        .unwrap();
+    assert!(sign(&sock, &k.id, &doc, "sha256").await.ok);
+    // The phone reads the type from the hashed part, not from the laptop.
+    let cert = SigBuilder::certification(&key, 1_700_000_600)
+        .request_user_id(&key, "x <x@nutus.invalid>")
+        .unwrap();
+    assert!(sign(&sock, &k.id, &cert, "sha256").await.ok);
+    assert_eq!(*phone.pgp_types.lock().unwrap(), vec![0x00, 0x13]);
+    let wrong_hash = sign(&sock, &k.id, &doc, "sha512").await;
     assert!(!wrong_hash.ok);
     let ssh_key = hex::encode([1u8; 16]);
-    let r = sign(&sock, &ssh_key, &[1; 32], "sha256").await;
+    let r = sign(&sock, &ssh_key, &doc, "sha256").await;
     assert!(!r.ok);
     assert!(r.error.unwrap().contains("refused by the phone"));
 }

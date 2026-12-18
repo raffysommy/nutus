@@ -10,7 +10,7 @@ use nutus::api::{self, KeyView, Request};
 use nutus::gpg::{self, Entry, Store};
 use nutus::store::Paths;
 use nutus_core::msg::Alg;
-use nutus_core::openpgp::{self, PublicKey, SigBuilder};
+use nutus_core::openpgp::{self, PgpRequest, PublicKey, SigBuilder};
 use zeroize::Zeroizing;
 
 use crate::{Error, api_ok, git_output};
@@ -29,14 +29,15 @@ fn now() -> u32 {
         .unwrap_or_default()
 }
 
-/// Asks the phone to sign `digest` and returns the raw signature, checked
-/// against the key.
+/// Asks the phone to sign: it gets the hashed part and the paused hash,
+/// reads the signature type and finishes the hash itself. Returns the raw
+/// signature, checked against the key and the digest computed here.
 async fn phone_sign(
     paths: &Paths,
     entry: &Entry,
     key: &PublicKey,
     builder: &SigBuilder,
-    digest: &[u8],
+    req: &PgpRequest,
     context: Vec<(String, String)>,
 ) -> Result<Vec<u8>, Error> {
     let hash = builder.hash().name();
@@ -45,8 +46,9 @@ async fn phone_sign(
             &paths.socket(),
             &Request::PgpSign {
                 key: entry.key_id.clone(),
-                digest: hex::encode(digest),
+                hashed_part: hex::encode(&req.hashed_part),
                 hash: hash.into(),
+                state: req.state.clone(),
                 context,
             },
         )
@@ -54,7 +56,7 @@ async fn phone_sign(
     )?;
     let raw = hex::decode(r.signature.unwrap_or_default())
         .map_err(|_| "the daemon returned no signature")?;
-    let input = openpgp::sign_input(key.alg.clone(), hash, digest)?;
+    let input = openpgp::sign_input(key.alg.clone(), hash, &req.digest)?;
     if !openpgp::verify_raw(&key.alg, &hex::decode(&entry.spki)?, &input, &raw) {
         return Err("the phone's signature does not verify with this key".into());
     }
@@ -123,17 +125,17 @@ async fn detach_sign(a: &gpg::GpgArgs) -> Result<(), Error> {
     std::io::stdin().take(MAX_DATA).read_to_end(&mut data)?;
     let created = now();
     let builder = SigBuilder::binary(&key, created);
-    let digest = builder.digest_document(&data)?;
+    let req = builder.request_document(&data)?;
     let raw = phone_sign(
         &paths,
         entry,
         &key,
         &builder,
-        &digest,
+        &req,
         gpg::reported_context(&data),
     )
     .await?;
-    let packet = builder.packet(&digest, &raw)?;
+    let packet = builder.packet(&req.digest, &raw)?;
     let mut out = std::io::stdout().lock();
     if a.armor {
         out.write_all(openpgp::armor(openpgp::ARMOR_SIGNATURE, &packet).as_bytes())?;
@@ -216,14 +218,14 @@ pub async fn init(
     );
     println!("Approve the certification on the phone");
     let builder = SigBuilder::certification(&key, now());
-    let digest = builder.digest_user_id(&key, &user_id)?;
+    let req = builder.request_user_id(&key, &user_id)?;
     let context = vec![
         ("client".to_owned(), "nutus gpg init".to_owned()),
         ("object".to_owned(), "certification".to_owned()),
         ("user ID".to_owned(), user_id.clone()),
     ];
-    let raw = phone_sign(paths, &entry, &key, &builder, &digest, context).await?;
-    let cert = openpgp::certificate(&key, &user_id, &builder.packet(&digest, &raw)?);
+    let raw = phone_sign(paths, &entry, &key, &builder, &req, context).await?;
+    let cert = openpgp::certificate(&key, &user_id, &builder.packet(&req.digest, &raw)?);
     let armored = openpgp::armor(openpgp::ARMOR_PUBLIC_KEY, &cert);
     let store = Store::new(&paths.config);
     store.save(&entry, &armored)?;

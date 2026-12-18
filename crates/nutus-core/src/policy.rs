@@ -108,6 +108,8 @@ pub const SSH_NTFY_WINDOW_SECS: u64 = 300;
 
 /// SSH authentication (docs/design/keys-and-approvals.md):
 ///
+/// - OpenPGP signatures other than over a document (certifications, key
+///   bindings, revocations): always ask, whatever the windows say.
 /// - Paused or over the rate limit: ask.
 /// - Trust always (app-policy key, verified destination, not forwarded):
 ///   automatic over any transport.
@@ -175,6 +177,9 @@ pub struct GitFacts {
     pub since_approval: Option<u64>,
     pub signs_last_10_min: u32,
     pub paused: bool,
+    /// OpenPGP: the signature type the phone read from the hashed part;
+    /// `None` for SSHSIG.
+    pub signature_type: Option<u8>,
 }
 
 /// Git signatures (docs/design/keys-and-approvals.md):
@@ -189,6 +194,14 @@ pub struct GitFacts {
 pub fn git(f: &GitFacts) -> Decision {
     use crate::msg::Protection;
     let ask = |why: &str| Decision::Ask { why: why.into() };
+    if let Some(t) = f.signature_type
+        && !crate::openpgp::is_document_signature(t)
+    {
+        return ask(&format!(
+            "OpenPGP {} signature: changes or vouches for keys",
+            crate::openpgp::signature_type_name(t)
+        ));
+    }
     if f.paused {
         return ask("automatic approvals are paused");
     }
@@ -225,8 +238,24 @@ mod tests {
             since_approval: None,
             signs_last_10_min: 0,
             paused: false,
+            signature_type: None,
         };
         assert_eq!(git(&base), Decision::Allow);
+        for t in [0x00, 0x01] {
+            let doc = GitFacts {
+                signature_type: Some(t),
+                ..base.clone()
+            };
+            assert_eq!(git(&doc), Decision::Allow);
+        }
+        for t in [0x13, 0x18, 0x1f, 0x20, 0x28] {
+            let key_change = GitFacts {
+                signature_type: Some(t),
+                since_approval: Some(1),
+                ..base.clone()
+            };
+            assert!(matches!(git(&key_change), Decision::Ask { .. }));
+        }
         let locked = GitFacts {
             since_unlock: Some(4000),
             ..base.clone()

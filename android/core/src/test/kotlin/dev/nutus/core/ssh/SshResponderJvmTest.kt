@@ -7,6 +7,7 @@ import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.proto.Alg
 import dev.nutus.core.proto.ContextField
 import dev.nutus.core.proto.FailureStatus
+import dev.nutus.core.proto.HashState
 import dev.nutus.core.proto.KeyOrigin
 import dev.nutus.core.proto.PayloadKind
 import dev.nutus.core.proto.Protection
@@ -23,6 +24,7 @@ import dev.nutus.core.sshSignature
 import java.io.ByteArrayOutputStream
 import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import org.junit.Assert.assertEquals
@@ -121,7 +123,7 @@ class SshResponderJvmTest {
 
         fun sign(data: ByteArray, binds: List<SessionBind>, kind: PayloadKind = PayloadKind.Ssh, reported: List<ContextField> = emptyList(), via: Via = Via.BLE): SignResponse {
             replies.clear()
-            val req = SignRequest(key.id, Purpose.SshAuth, SignPayload(kind, data, null), 0u, binds, reported)
+            val req = SignRequest(key.id, Purpose.SshAuth, SignPayload(kind, data, null, null), 0u, binds, reported)
             responder.request(laptop, req, via) { replies += it }
             return replies.single()
         }
@@ -129,7 +131,7 @@ class SshResponderJvmTest {
         /** A Git signature request (`ssh-keygen -Y sign`). */
         fun git(data: ByteArray, via: Via = Via.BLE, purpose: Purpose = Purpose.GitSsh): SignResponse {
             replies.clear()
-            val req = SignRequest(key.id, purpose, SignPayload(PayloadKind.Sshsig, data, null), 0u, emptyList(), listOf(ContextField("client", "ssh-keygen")))
+            val req = SignRequest(key.id, purpose, SignPayload(PayloadKind.Sshsig, data, null, null), 0u, emptyList(), listOf(ContextField("client", "ssh-keygen")))
             responder.request(laptop, req, via) { replies += it }
             return replies.single()
         }
@@ -205,65 +207,122 @@ class SshResponderJvmTest {
         assertEquals("refused", rig.events.single().outcome)
     }
 
-    /** An OpenPGP request: a bare digest for an `openpgp` key. */
-    private fun Rig.pgp(
+    /** A bare digest: what `pkcs11` keys sign (and what `openpgp` keys no longer do). */
+    private fun Rig.digest(
         digest: ByteArray = ByteArray(32) { 5 },
         hash: String? = "sha256",
-        kind: PayloadKind = PayloadKind.OpenPgp,
+        kind: PayloadKind = PayloadKind.Pkcs11,
+        purpose: Purpose = Purpose.Pkcs11,
+    ): SignResponse {
+        replies.clear()
+        val req = SignRequest(key.id, purpose, SignPayload(kind, digest, hash, null), 0u, emptyList(), listOf(ContextField("client", "nutus-gpg")))
+        responder.request(laptop, req, Via.BLE) { replies += it }
+        return replies.single()
+    }
+
+    /** A v4 hashed part with no subpackets: version, type, ECDSA, SHA-256. */
+    private fun v4Part(type: Int, version: Int = 4, algo: Int = 19, hashId: Int = 8) =
+        byteArrayOf(version.toByte(), type.toByte(), algo.toByte(), hashId.toByte(), 0, 0)
+
+    private val sha256Iv = listOf(
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ).flatMap { w -> (3 downTo 0).map { ((w shr (8 * it)) and 0xff).toByte() } }.toByteArray()
+
+    /** What the phone must sign: SHA-256 over data, hashed part and v4 trailer. */
+    private fun pgpDigest(data: ByteArray, part: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(
+            data + part + byteArrayOf(4, 0xff.toByte(), 0, 0, 0, part.size.toByte()),
+        )
+
+    /** An OpenPGP request for an `openpgp` key: short data, so the whole of it is the tail. */
+    private fun Rig.pgp(
+        data: ByteArray = "tree 4b82\n".toByteArray(),
+        part: ByteArray = v4Part(0x00),
+        hash: String? = "sha256",
+        state: HashState? = HashState(sha256Iv, 0uL, data),
+        kind: PayloadKind = PayloadKind.OpenPgpV4,
         purpose: Purpose = Purpose.OpenPgp,
     ): SignResponse {
         replies.clear()
-        val req = SignRequest(key.id, purpose, SignPayload(kind, digest, hash), 0u, emptyList(), listOf(ContextField("client", "nutus-gpg")))
+        val req = SignRequest(key.id, purpose, SignPayload(kind, part, hash, state), 0u, emptyList(), listOf(ContextField("client", "nutus-gpg")))
         responder.request(laptop, req, Via.BLE) { replies += it }
         return replies.single()
     }
 
     @Test
-    fun openpgpSignsTheDigestAsItIs() {
+    fun openpgpFinishesTheHashAndSignsDocuments() {
         val rig = Rig(key(Protection.AppPolicy, purpose = Purpose.OpenPgp))
-        val digest = ByteArray(32) { 5 }
-        val sig = (rig.pgp(digest) as SignResponse.Signature).signature
-        // The raw Keystore signature over the digest, not an SSH signature blob.
+        val data = "a commit".toByteArray()
+        val sig = (rig.pgp(data) as SignResponse.Signature).signature
+        // The raw Keystore signature over the digest the phone computed itself.
+        val digest = pgpDigest(data, v4Part(0x00))
         assertTrue(Signature.getInstance("SHA256withECDSA").run { initVerify(user.public); update(digest); verify(sig) })
         assertTrue(rig.gitAsked.isEmpty())
         assertEquals("openpgp", rig.events.single().namespace)
         assertEquals("automatic", rig.events.single().outcome)
+        // A text document too.
+        assertTrue(rig.pgp(part = v4Part(0x01)) is SignResponse.Signature)
+        assertTrue(rig.gitAsked.isEmpty())
+    }
+
+    @Test
+    fun openpgpKeyChangesAlwaysAsk() {
+        for ((type, name) in listOf(0x18 to "subkey binding", 0x13 to "certification of a user ID", 0x20 to "key revocation")) {
+            val rig = Rig(key(Protection.AppPolicy, purpose = Purpose.OpenPgp))
+            // Even right after an approval opened the 10-minute window.
+            assertTrue(rig.pgp() is SignResponse.Signature)
+            assertTrue(rig.pgp(part = v4Part(type)) is SignResponse.Signature)
+            val view = rig.gitAsked.single()
+            assertEquals(name, view.signatureType)
+            assertTrue(view.keyChange)
+            assertTrue(view.why, view.why.contains(name))
+        }
     }
 
     @Test
     fun openpgpRefusals() {
         fun denied(r: SignResponse) = assertEquals("$r", FailureStatus.Denied, (r as SignResponse.Failure).v1.status)
         val rig = Rig(key(Protection.AppPolicy, purpose = Purpose.OpenPgp))
-        denied(rig.pgp(ByteArray(64), hash = "sha512"))
-        denied(rig.pgp(ByteArray(31)))
+        // A bare digest: it could be anything.
+        denied(rig.digest(kind = PayloadKind.OpenPgp, purpose = Purpose.OpenPgp))
+        denied(rig.pgp(hash = "sha512"))
         denied(rig.pgp(hash = null))
+        denied(rig.pgp(state = null))
+        denied(rig.pgp(part = v4Part(0x00, version = 5)))
+        denied(rig.pgp(part = v4Part(0x00, algo = 1)))
+        denied(rig.pgp(part = v4Part(0x00, hashId = 10)))
+        denied(rig.pgp(state = HashState(sha256Iv.copyOf(31), 0uL, ByteArray(0))))
         denied(rig.pgp(kind = PayloadKind.Sshsig))
         denied(rig.git(sshsig(), purpose = Purpose.OpenPgp))
-        // Other keys never sign a bare digest.
+        // Other keys never make OpenPGP signatures.
         denied(Rig(gitKey()).pgp(purpose = Purpose.GitSsh))
         denied(Rig(gitKey()).pgp())
         denied(Rig(key()).pgp(purpose = Purpose.SshAuth))
+        assertTrue(rig.gitAsked.isEmpty())
     }
 
     @Test
-    fun openpgpAskWithNoNamespace() {
+    fun openpgpAskShowsTheVerifiedType() {
         val rig = Rig(key(Protection.PerUse, purpose = Purpose.OpenPgp))
         assertTrue(rig.pgp() is SignResponse.Signature)
-        assertEquals(null, rig.gitAsked.single().namespace)
-        assertEquals("sha256", rig.gitAsked.single().hashAlg)
+        val view = rig.gitAsked.single()
+        assertEquals(null, view.namespace)
+        assertEquals("sha256", view.hashAlg)
+        assertEquals("binary document", view.signatureType)
+        assertTrue(!view.keyChange)
     }
 
     @Test
     fun pkcs11SignsADigestUnderTheGitPolicy() {
         val rig = Rig(key(Protection.AppPolicy, purpose = Purpose.Pkcs11))
         val digest = ByteArray(32) { 9 }
-        val sig = (rig.pgp(digest, kind = PayloadKind.Pkcs11, purpose = Purpose.Pkcs11) as SignResponse.Signature).signature
+        val sig = (rig.digest(digest) as SignResponse.Signature).signature
         assertTrue(Signature.getInstance("SHA256withECDSA").run { initVerify(user.public); update(digest); verify(sig) })
         assertEquals("pkcs11", rig.events.single().namespace)
         assertEquals("automatic", rig.events.single().outcome)
 
         val ask = Rig(key(Protection.PerUse, purpose = Purpose.Pkcs11))
-        assertTrue(ask.pgp(kind = PayloadKind.Pkcs11, purpose = Purpose.Pkcs11) is SignResponse.Signature)
+        assertTrue(ask.digest() is SignResponse.Signature)
         assertEquals("sha256", ask.gitAsked.single().hashAlg)
     }
 
@@ -272,14 +331,14 @@ class SshResponderJvmTest {
         fun denied(r: SignResponse) = assertEquals("$r", FailureStatus.Denied, (r as SignResponse.Failure).v1.status)
         val rig = Rig(key(Protection.AppPolicy, purpose = Purpose.Pkcs11))
         // SHA-1 and wrong lengths.
-        denied(rig.pgp(ByteArray(20), hash = "sha1", kind = PayloadKind.Pkcs11, purpose = Purpose.Pkcs11))
-        denied(rig.pgp(ByteArray(31), kind = PayloadKind.Pkcs11, purpose = Purpose.Pkcs11))
+        denied(rig.digest(ByteArray(20), hash = "sha1"))
+        denied(rig.digest(ByteArray(31)))
         // A pkcs11 key never makes OpenPGP or SSH signatures, and no other key makes pkcs11 ones.
         denied(rig.pgp(purpose = Purpose.Pkcs11))
-        denied(rig.pgp(kind = PayloadKind.Pkcs11))
+        denied(rig.digest(purpose = Purpose.OpenPgp))
         denied(rig.git(sshsig(), purpose = Purpose.Pkcs11))
-        denied(Rig(key(Protection.AppPolicy, purpose = Purpose.OpenPgp)).pgp(kind = PayloadKind.Pkcs11))
-        denied(Rig(key()).pgp(kind = PayloadKind.Pkcs11, purpose = Purpose.SshAuth))
+        denied(Rig(key(Protection.AppPolicy, purpose = Purpose.OpenPgp)).digest(purpose = Purpose.OpenPgp))
+        denied(Rig(key()).digest(purpose = Purpose.SshAuth))
         assertTrue(rig.gitAsked.isEmpty())
     }
 

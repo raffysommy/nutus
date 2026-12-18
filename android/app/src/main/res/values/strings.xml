@@ -90,7 +90,9 @@
     <string name="approve_git_title">Sign Git with %1$s?</string>
     <string name="approve_git_text">%1$s: namespace %2$s</string>
     <string name="approve_pgp_title">Sign with OpenPGP key %1$s?</string>
-    <string name="approve_pgp_text">%1$s asks for an OpenPGP signature. The phone sees only a digest: what is signed is reported by the laptop.</string>
+    <string name="approve_pgp_text">%1$s asks for an OpenPGP signature. The phone checks the kind of signature; what is signed is reported by the laptop.</string>
+    <string name="warn_pgp_key_change">This is not a signature on a commit or a file: it is a %1$s, which changes your key or vouches for one. Approve only if you are doing this yourself.</string>
+    <string name="field_signature_type">Signature type</string>
     <string name="approve_pkcs11_title">Sign with key %1$s?</string>
     <string name="approve_pkcs11_text">An app on %1$s asks for a signature through PKCS#11 (a certificate login, a VPN, a software signature). The phone sees only a digest: which app is asking is reported by the laptop.</string>
     <string name="field_namespace">Namespace</string>
@@ -113,6 +115,8 @@
     <string name="field_hash">Hash</string>
     <string name="git_signed_title">Git signature with %1$s</string>
     <string name="git_signed_text">For %1$s</string>
+    <string name="pgp_signed_title">OpenPGP signature with %1$s</string>
+    <string name="pkcs11_signed_title">PKCS#11 signature with %1$s</string>
     <plurals name="ssh_known_hosts">
         <item quantity="one">%1$d known host</item>
         <item quantity="other">%1$d known hosts</item>

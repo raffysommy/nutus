@@ -30,6 +30,8 @@ pub struct FakePhone {
     pub ssh_seen: std::sync::Mutex<Vec<nutus_core::ssh::AuthCheck>>,
     /// What each SSHSIG sign request was verified to be.
     pub sshsig_seen: std::sync::Mutex<Vec<nutus_core::ssh::SshsigCheck>>,
+    /// OpenPGP signature types the phone read, in order.
+    pub pgp_types: std::sync::Mutex<Vec<u8>>,
     /// The UnifiedPush endpoint reported in HelloAck.
     pub push_endpoint: std::sync::Mutex<Option<String>>,
     /// The other push address reported in HelloAck (Firebase).
@@ -103,14 +105,22 @@ impl FakePhone {
                     Err(e) => return denied(e.code().into()),
                 }
             }
-            (Purpose::OpenPgp, PayloadKind::OpenPgp) => {
-                // A bare digest: the raw signature, as the Keystore makes it.
-                let input = match nutus_core::openpgp::sign_input(
+            (Purpose::OpenPgp, PayloadKind::OpenPgpV4) => {
+                // The phone finishes the hash; the raw signature, as the
+                // Keystore makes it.
+                let Some(state) = &r.payload.hash_state else {
+                    return denied("no hash state".into());
+                };
+                let input = match nutus_core::openpgp::v4_sign_input(
                     k.alg.clone(),
                     r.payload.hash_alg.as_deref().unwrap_or_default(),
                     &r.payload.data,
+                    state,
                 ) {
-                    Ok(i) => i,
+                    Ok(i) => {
+                        self.pgp_types.lock().unwrap().push(i.sig_type);
+                        i.input
+                    }
                     Err(e) => return denied(e.code().into()),
                 };
                 let sig: p256::ecdsa::Signature =
@@ -246,6 +256,7 @@ impl FakePhone {
             ssh: Vec::new(),
             ssh_seen: std::sync::Mutex::new(Vec::new()),
             sshsig_seen: std::sync::Mutex::new(Vec::new()),
+            pgp_types: std::sync::Mutex::new(Vec::new()),
             push_endpoint: std::sync::Mutex::new(None),
             push_address: std::sync::Mutex::new(None),
             imported: std::sync::Mutex::new(Vec::new()),

@@ -81,7 +81,8 @@ alg        = "ecdsa-p256" / "ecdsa-p384" / "ecdsa-p521" / "ed25519" / "rsa"
 protection = "per-use" / "window" / "app-policy" / tstr
 storage    = "strongbox" / "tee" / "software" / tstr
 key-origin = "generated" / "imported" / tstr
-payload-kind   = "ssh" / "sshsig" / "openpgp" / "pkcs11" / tstr
+payload-kind   = "ssh" / "sshsig" / "openpgp" / "openpgp-v4" / "pkcs11" / tstr
+                                    ; "openpgp" (a bare digest) is retired: phones refuse it
 failure-status = "denied" / "timeout" / "error" / tstr
 
 ; Failure body, shared by every response type. Key -1 marks a failure.
@@ -149,8 +150,20 @@ sign-request = {
 
 sign-payload = {
   0 => payload-kind,
-  1 => bstr,                 ; ssh: data to sign; sshsig: SSHSIG blob; openpgp, pkcs11: digest
-  ? 2 => tstr,               ; openpgp, pkcs11: digest algorithm ("sha256", "sha384", "sha512")
+  1 => bstr,                 ; ssh: data to sign; sshsig: SSHSIG blob; pkcs11: digest;
+                             ; openpgp-v4: the v4 hashed part (version through hashed
+                             ; subpackets), which the phone parses for the signature type
+  ? 2 => tstr,               ; openpgp-v4, pkcs11: hash ("sha256", "sha384", "sha512")
+  ? 3 => hash-state,         ; openpgp-v4: the signed data's hash, paused before key 1
+}
+
+; A SHA-2 computation paused after whole blocks. The phone appends key 1 and
+; the v4 trailer (04 ff, length of key 1 as 4 bytes) to the tail, pads over
+; the whole length and finishes the hash itself.
+hash-state = {
+  0 => bstr .size (32 / 64), ; chaining value, big-endian words (SHA-256: 32; SHA-384/512: 64)
+  1 => uint,                 ; bytes compressed into it: a multiple of the block size
+  2 => bstr,                 ; the rest of the data, shorter than one block
 }
 
 session-bind = {

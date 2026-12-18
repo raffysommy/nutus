@@ -350,6 +350,38 @@
       "cbor": "a5000101120250060ac48b5b11466fea78a844cb07f0c2031a6b1c0b4004a30050d57e82596e86a4f14100b4fadebfb26a01676f70656e70677002a300676f70656e706770015820ff187d0fd684ab52a9a5c68e8026fce29b6d8e5a207e579cf06f4b1377cc2d010266736861323536"
     },
     {
+      "name": "sign-request/openpgp-v4",
+      "kind": "envelope",
+      "value": {
+        "body": {
+          "key_id": "d57e82596e86a4f14100b4fadebfb26a",
+          "payload": {
+            "data": "04001308001d05026553f10016210498902e00592ced6a4194f1557e925e329078bef0",
+            "hash_alg": "sha256",
+            "hash_state": {
+              "hashed": 192,
+              "state": "01eac36be8ded8cf4a077f3e1e8aeccf546f633601ff34a449a904f1ed931ca6",
+              "tail": "5ee649b382baff27fbf6f3fbe22c82b6b353c64bb0f091557d1254"
+            },
+            "kind": "openpgp-v4"
+          },
+          "purpose": "openpgp",
+          "reported": [
+            {
+              "name": "client",
+              "value": "nutus-gpg"
+            }
+          ]
+        },
+        "id": "a29782b438f8af03c7a712b7da555ea5",
+        "ts": 1797000000,
+        "type": "sign-request",
+        "v": 1
+      },
+      "diag": "{0: 1, 1: 18, 2: h'a29782b438f8af03c7a712b7da555ea5', 3: 1797000000, 4: {0: h'd57e82596e86a4f14100b4fadebfb26a', 1: \"openpgp\", 2: {0: \"openpgp-v4\", 1: h'04001308001d05026553f10016210498902e00592ced6a4194f1557e925e329078bef0', 2: \"sha256\", 3: {0: h'01eac36be8ded8cf4a077f3e1e8aeccf546f633601ff34a449a904f1ed931ca6', 1: 192, 2: h'5ee649b382baff27fbf6f3fbe22c82b6b353c64bb0f091557d1254'}}, 5: {\"client\": \"nutus-gpg\"}}}",
+      "cbor": "a5000101120250a29782b438f8af03c7a712b7da555ea5031a6b1c0b4004a40050d57e82596e86a4f14100b4fadebfb26a01676f70656e70677002a4006a6f70656e7067702d763401582304001308001d05026553f10016210498902e00592ced6a4194f1557e925e329078bef0026673686132353603a300582001eac36be8ded8cf4a077f3e1e8aeccf546f633601ff34a449a904f1ed931ca60118c002581b5ee649b382baff27fbf6f3fbe22c82b6b353c64bb0f091557d125405a166636c69656e74696e757475732d677067"
+    },
+    {
       "name": "sign-request/pkcs11",
       "kind": "envelope",
       "value": {

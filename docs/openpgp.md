@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # OpenPGP signing for Git
 
-`nutus-gpg` stands in for `gpg` when Git signs: it computes the signature's
-digest, the phone signs it with an `openpgp` key, and the signature verifies
+`nutus-gpg` stands in for `gpg` when Git signs: it hashes the data, the
+phone finishes the hash over the signature's own fields and signs it with an
+`openpgp` key, and the signature verifies
 with any OpenPGP tool and shows as Verified on GitHub. Everything else Git
 asks of `gpg` (verification, key listing) goes to the real `gpg`.
 
@@ -41,5 +42,12 @@ with `gpg --delete-secret-keys FINGERPRINT`.
 
 OpenPGP keys follow the Git signing policy: with `app-policy` the phone
 signs automatically over Bluetooth while it was unlocked recently, and asks
-otherwise (always over ntfy, or with `per-use`). The phone sees only a
-digest; the commit subject it shows is reported by the laptop.
+otherwise (always over ntfy, or with `per-use`). The phone reads the
+signature type itself: only signatures over a document (what Git asks for)
+are automatic. A certification, a subkey binding or a revocation always
+asks, with a warning naming it, since it would change your key or vouch
+for another one. The commit subject the phone shows is reported by the
+laptop.
+
+The phone refuses requests from `nutus-gpg` 0.2.0 or earlier, which sent a
+bare digest: update the laptop and the phone together.
