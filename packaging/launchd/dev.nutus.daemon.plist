@@ -22,5 +22,16 @@
     </dict>
     <key>ProcessType</key>
     <string>Interactive</string>
+    <!-- Imported keys pass through its memory: no core dumps. -->
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>Core</key>
+        <integer>0</integer>
+    </dict>
+    <key>HardResourceLimits</key>
+    <dict>
+        <key>Core</key>
+        <integer>0</integer>
+    </dict>
 </dict>
 </plist>

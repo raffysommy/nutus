@@ -80,7 +80,7 @@ async fn phone_refuses_totp_and_import_over_ntfy() {
         purpose: Purpose::SshAuth,
         protection: Protection::PerUse,
         label: "nutus-ntfy-acceptance".into(),
-        pkcs8: vec![],
+        pkcs8: vec![].into(),
         created: None,
     };
     let r = ntfy::request(

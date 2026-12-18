@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::X25519_LEN;
 use super::kem::{CIPHERTEXT_LEN, KEM_ALG_MLKEM768, PUBLIC_KEY_LEN};
 use crate::hexser;
-use crate::msg::codec::{MapReader, MapWriter, bytes_to_value, check_len, value_to_bytes};
+use crate::msg::codec::{MapReader, MapWriter, Wiped, bytes_to_value, check_len, value_to_bytes};
 use crate::msg::{CodecError, ID_LEN, LINK_KEY_LEN};
+use crate::secret::SecretBytes;
 
 /// Pairing secret length.
 pub const PAIRING_SECRET_LEN: usize = 32;
@@ -29,8 +30,7 @@ pub struct PairingQr {
     pub laptop_x25519: Vec<u8>,
     #[serde(with = "hexser")]
     pub laptop_kem_sha256: Vec<u8>,
-    #[serde(with = "hexser")]
-    pub pairing_secret: Vec<u8>,
+    pub pairing_secret: SecretBytes,
     pub laptop_name: String,
     pub ntfy_url: String,
 }
@@ -80,12 +80,12 @@ impl PairingQr {
             .bytes(3, &self.pairing_secret)
             .text(4, &self.laptop_name)
             .text(5, &self.ntfy_url);
-        Ok(value_to_bytes(&m.finish()))
+        Ok(value_to_bytes(&Wiped(m.finish()).0))
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
-        let v = bytes_to_value(bytes)?;
-        let r = MapReader::new("pairing-qr", &v)?;
+        let v = Wiped(bytes_to_value(bytes)?);
+        let r = MapReader::new("pairing-qr", &v.0)?;
         let version = r.uint(0)?;
         if version != PAIRING_QR_VERSION {
             return Err(CodecError::UnsupportedVersion { version });
@@ -94,7 +94,7 @@ impl PairingQr {
             v: version,
             laptop_x25519: r.fixed_bytes(1, X25519_LEN)?,
             laptop_kem_sha256: r.fixed_bytes(2, SHA256_LEN)?,
-            pairing_secret: r.fixed_bytes(3, PAIRING_SECRET_LEN)?,
+            pairing_secret: r.fixed_bytes(3, PAIRING_SECRET_LEN)?.into(),
             laptop_name: r.text(4)?,
             ntfy_url: r.text(5)?,
         })
@@ -152,8 +152,7 @@ pub struct PairRespPayload {
     pub pairing_id: Vec<u8>,
     /// Secret shared by this pairing, from which per-pairing keys (ntfy
     /// topics) are derived. pair-2 is protected by X25519 and ML-KEM.
-    #[serde(with = "hexser")]
-    pub pairing_key: Vec<u8>,
+    pub pairing_key: SecretBytes,
 }
 
 impl std::fmt::Debug for PairRespPayload {
@@ -175,17 +174,17 @@ impl PairRespPayload {
             .text(1, &self.laptop_name)
             .bytes(2, &self.pairing_id)
             .bytes(3, &self.pairing_key);
-        Ok(value_to_bytes(&m.finish()))
+        Ok(value_to_bytes(&Wiped(m.finish()).0))
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
-        let v = bytes_to_value(bytes)?;
-        let r = MapReader::new("pair-resp", &v)?;
+        let v = Wiped(bytes_to_value(bytes)?);
+        let r = MapReader::new("pair-resp", &v.0)?;
         Ok(Self {
             laptop_kem_public: r.fixed_bytes(0, PUBLIC_KEY_LEN)?,
             laptop_name: r.text(1)?,
             pairing_id: r.fixed_bytes(2, ID_LEN)?,
-            pairing_key: r.fixed_bytes(3, LINK_KEY_LEN)?,
+            pairing_key: r.fixed_bytes(3, LINK_KEY_LEN)?.into(),
         })
     }
 }

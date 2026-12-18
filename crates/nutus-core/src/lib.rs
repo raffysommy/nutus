@@ -18,6 +18,7 @@ pub mod ntfy;
 pub mod openpgp;
 pub mod pkcs11;
 pub mod policy;
+pub mod secret;
 pub mod ssh;
 pub mod totp;
 #[cfg(feature = "test-vectors")]

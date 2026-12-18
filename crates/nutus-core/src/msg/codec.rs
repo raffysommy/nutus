@@ -8,6 +8,9 @@
 //! unknown map keys are ignored.
 
 use ciborium::value::Value;
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::secret::SecretBytes;
 
 use super::types::{
     Alg, ContextField, CtapRequest, CtapResponse, Envelope, Failure, FailureStatus, HashState,
@@ -80,13 +83,57 @@ fn not_canonical(reason: impl Into<String>) -> CodecError {
 // Raw value layer
 
 /// Serializes a value. Values built by this module are always deterministic.
+///
+/// The output is allocated once at its final size: a growing Vec would leave
+/// partial copies of secrets (imported keys) in freed memory.
 pub(crate) fn value_to_bytes(v: &Value) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut len = Counter(0);
+    if ciborium::ser::into_writer(v, &mut len).is_err() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(len.0);
     // Writing into a Vec cannot fail, and every Value we build is serializable.
     if ciborium::ser::into_writer(v, &mut out).is_err() {
-        out.clear();
+        out.zeroize();
     }
     out
+}
+
+/// Counts the bytes written to it.
+struct Counter(usize);
+
+impl std::io::Write for Counter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Zeroizes every byte and text string in `v`, before it is dropped: the
+/// values of a message may hold an imported key or a pairing secret.
+pub(crate) fn wipe(v: &mut Value) {
+    match v {
+        Value::Bytes(b) => b.zeroize(),
+        Value::Text(t) => t.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(wipe),
+        Value::Map(entries) => entries.iter_mut().for_each(|(k, val)| {
+            wipe(k);
+            wipe(val);
+        }),
+        _ => {}
+    }
+}
+
+/// A value zeroized when dropped (see [`wipe`]).
+pub(crate) struct Wiped(pub(crate) Value);
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
 }
 
 /// Parses bytes into a value and checks deterministic encoding.
@@ -97,17 +144,18 @@ pub(crate) fn bytes_to_value(bytes: &[u8]) -> Result<Value> {
         });
     }
     let mut rest = bytes;
-    let value: Value = ciborium::de::from_reader(&mut rest).map_err(malformed)?;
+    let value = Wiped(ciborium::de::from_reader(&mut rest).map_err(malformed)?);
     if !rest.is_empty() {
         return Err(malformed("trailing bytes"));
     }
-    check_value(&value)?;
+    check_value(&value.0)?;
     // Shortest-form integers and lengths, definite lengths: re-encoding the
     // parsed value must reproduce the input exactly.
-    if value_to_bytes(&value) != bytes {
+    if *Zeroizing::new(value_to_bytes(&value.0)) != bytes {
         return Err(not_canonical("not the shortest definite-length encoding"));
     }
-    Ok(value)
+    let mut value = value;
+    Ok(std::mem::replace(&mut value.0, Value::Null))
 }
 
 fn check_value(v: &Value) -> Result<()> {
@@ -372,19 +420,19 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
         .bytes(2, &env.id)
         .uint(3, env.ts)
         .put(4, encode_body(&env.msg)?);
-    let bytes = value_to_bytes(&m.finish());
+    let mut bytes = value_to_bytes(&Wiped(m.finish()).0);
     if bytes.len() > MAX_MESSAGE_LEN {
-        return Err(CodecError::TooLarge {
-            len: bytes.len() as u64,
-        });
+        let len = bytes.len() as u64;
+        bytes.zeroize();
+        return Err(CodecError::TooLarge { len });
     }
     Ok(bytes)
 }
 
 /// Decodes an envelope.
 pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
-    let value = bytes_to_value(bytes)?;
-    let r = MapReader::new("envelope", &value)?;
+    let value = Wiped(bytes_to_value(bytes)?);
+    let r = MapReader::new("envelope", &value.0)?;
     let v = r.uint(0)?;
     if v != PROTOCOL_VERSION {
         return Err(CodecError::UnsupportedVersion { version: v });
@@ -574,7 +622,7 @@ fn decode_body(type_id: u64, id: &[u8], body: &Value) -> Result<Message> {
         }
         5 => {
             let r = MapReader::new("pair-confirm", body)?;
-            let adv_key = r.opt_bytes(1)?;
+            let adv_key = r.opt_bytes(1)?.map(SecretBytes::from);
             if let Some(k) = &adv_key {
                 check_len("pair-confirm.1", k, LINK_KEY_LEN)?;
             }
@@ -650,7 +698,7 @@ fn decode_body(type_id: u64, id: &[u8], body: &Value) -> Result<Message> {
                 purpose: Purpose::from_text(&r.text(0)?),
                 protection: Protection::from_text(&r.text(1)?),
                 label: r.text(2)?,
-                pkcs8: r.bytes(3)?,
+                pkcs8: r.bytes(3)?.into(),
                 created: r.opt_uint(4)?,
             })
         }

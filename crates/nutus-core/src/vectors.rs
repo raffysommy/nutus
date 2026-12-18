@@ -271,7 +271,7 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
                 "pair-confirm",
                 Message::PairConfirm(PairConfirm {
                     accepted: true,
-                    adv_key: Some(fixed_bytes("adv-key", LINK_KEY_LEN)),
+                    adv_key: Some(fixed_bytes("adv-key", LINK_KEY_LEN).into()),
                 }),
             ),
         ),
@@ -609,7 +609,7 @@ fn sample_envelopes() -> Vec<(&'static str, Envelope)> {
                     purpose: Purpose::GitSsh,
                     protection: Protection::AppPolicy,
                     label: "id_ed25519".into(),
-                    pkcs8: fixed_bytes("not-a-real-pkcs8", 48),
+                    pkcs8: fixed_bytes("not-a-real-pkcs8", 48).into(),
                     created: Some(1_600_000_000),
                 }),
             ),
@@ -1182,7 +1182,7 @@ fn pair_resp_payload(laptop: &StaticIdentity) -> PairRespPayload {
         laptop_kem_public: laptop.kem().public_key().to_vec(),
         laptop_name: "laptop-x".into(),
         pairing_id: id("pairing-id"),
-        pairing_key: fixed_bytes("pairing-key", LINK_KEY_LEN),
+        pairing_key: fixed_bytes("pairing-key", LINK_KEY_LEN).into(),
     }
 }
 
@@ -1530,7 +1530,7 @@ fn check_pair(v: &HandshakeVector) -> Result<()> {
         .map_err(|e| fail(n, e))?;
     if qr.v != PAIRING_QR_VERSION
         || qr.laptop_x25519 != laptop.x25519_public()
-        || qr.pairing_secret != secret
+        || *qr.pairing_secret != secret[..]
     {
         return Err(fail(n, "QR content does not match the laptop"));
     }

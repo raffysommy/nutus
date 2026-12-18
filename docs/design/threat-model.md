@@ -93,7 +93,13 @@ These hold in every change:
   ntfy.
 - Test hooks (fixed ephemerals, fixed KEM randomness) exist only in the
   `test-vectors` cargo feature and Android debug builds.
-- Secrets are zeroized in Rust and redacted in `Debug` output.
+- Secrets are zeroized in Rust and redacted in `Debug` output: imported
+  keys and pairing secrets in protocol messages, the CBOR values and buffers
+  that carry them, and the plaintext of each Bluetooth message. Two gaps
+  remain: the Noise library (snow) does not wipe its own key state, and the
+  Android app can only overwrite its copy of an imported key once imported;
+  the JVM may already have moved it, leaving older copies on the heap. The daemon's service files turn off core
+  dumps (`LimitCORE=0`, and a core limit of 0 under launchd).
 
 ## Residual risks and limits
 

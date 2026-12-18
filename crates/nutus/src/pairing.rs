@@ -119,7 +119,7 @@ where
         laptop_kem_public: identity.kem().public_key().to_vec(),
         laptop_name: offer.qr.laptop_name.clone(),
         pairing_id: pairing_id.to_vec(),
-        pairing_key: pairing_key.to_vec(),
+        pairing_key: pairing_key.as_slice().into(),
     };
     let (f2, mut session) = responder.finish(&phone, &payload)?;
     link.send(Bytes::from(f2))
@@ -185,7 +185,7 @@ where
             push_address: None,
         },
         secrets: PairingSecrets {
-            adv_key: Zeroizing::new(adv_key),
+            adv_key: Zeroizing::new(adv_key.into_vec()),
             pairing_key: Zeroizing::new(pairing_key.to_vec()),
         },
     })

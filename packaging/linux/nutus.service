@@ -12,6 +12,8 @@ After=bluetooth.target
 ExecStart=nutus daemon
 Restart=on-failure
 RestartSec=5
+# Imported keys pass through its memory: no core dumps.
+LimitCORE=0
 
 [Install]
 WantedBy=default.target
