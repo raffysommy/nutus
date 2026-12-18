@@ -20,6 +20,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,8 +50,12 @@ class FidoResponderJvmTest {
         override fun sign(credential: FidoCredential, data: ByteArray): ByteArray =
             Signature.getInstance("SHA256withECDSA").apply { initSign(pairs.getValue(credential.idHex).private); update(data) }.sign()
 
-        override fun hmac(credential: FidoCredential, data: ByteArray): ByteArray =
-            Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(credential.id, "HmacSHA256")) }.doFinal(data)
+        var hmacs = 0
+
+        override fun hmac(credential: FidoCredential, data: ByteArray): ByteArray {
+            hmacs++
+            return Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(credential.id, "HmacSHA256")) }.doFinal(data)
+        }
     }
 
     private class Rig(answer: Boolean?) {
@@ -210,8 +215,37 @@ class FidoResponderJvmTest {
         val got = response(send(r, getAssertion(allow = listOf(id), up = false)))
         assertEquals(0, (got[2L] as ByteArray)[32].toInt())
         assertTrue(r.asked.isEmpty())
+        // Only existence: the signature is not over the laptop's hash.
+        val c = r.vault.creds.single()
+        assertFalse(verifies(c.spki, got[2L] as ByteArray, got[3L] as ByteArray))
         // A non-discoverable credential is not found without its id.
         assertEquals(FidoResponder.NO_CREDENTIALS.toInt(), send(r, getAssertion())[0].toInt())
+    }
+
+    @Test
+    fun silentProbesNeverComputeHmacSecret() {
+        val r = Rig(true)
+        send(r, makeCredential(rk = false))
+        val id = r.vault.creds.single().id
+        r.asked.clear()
+        val coord = ByteArray(32) { 1 }
+        val hmacSecret = mapOf(
+            1 to mapOf(1 to 2, 3 to -25, -1 to 1, -2 to coord, -3 to coord),
+            2 to ByteArray(32),
+            3 to ByteArray(16),
+        )
+        val probe = byteArrayOf(0x02) + enc(
+            mapOf(
+                1 to "webauthn.io",
+                2 to cdh,
+                3 to listOf(mapOf("id" to id, "type" to "public-key")),
+                4 to mapOf("hmac-secret" to hmacSecret),
+                5 to mapOf("up" to false),
+            ),
+        )
+        assertEquals(0x2b, send(r, probe)[0].toInt())
+        assertEquals(0, r.vault.hmacs)
+        assertTrue(r.asked.isEmpty())
     }
 
     @Test
