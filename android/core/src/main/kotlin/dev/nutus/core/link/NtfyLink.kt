@@ -20,6 +20,7 @@ import dev.nutus.core.proto.RotateResult
 import dev.nutus.core.proto.CtapResponse
 import dev.nutus.core.proto.TotpResponse
 import dev.nutus.core.proto.Via
+import java.io.File
 
 /** What happened to one request frame, for logs and tests. */
 enum class NtfyOutcome { ANSWERED, UNKNOWN_LAPTOP, UNREADABLE, STALE_OR_REPLAYED, IGNORED }
@@ -43,8 +44,32 @@ class NtfyLink(
     private val fetch: (laptop: PairedLaptop, topic: String, since: Long) -> List<ByteArray>,
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+    /**
+     * Where the replay cache is kept across restarts, or null for memory
+     * only. Without it a restart within the window would answer a request
+     * read again from the server's cache a second time.
+     */
+    private val seenFile: File? = null,
 ) {
-    private val replay = NtfyReplayCache()
+    private val replay = NtfyReplayCache().also { cache ->
+        runCatching {
+            seenFile?.takeIf { it.exists() }?.readLines()?.forEach { line ->
+                val (id, expiry) = line.split(' ', limit = 2)
+                cache.remember(id.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), expiry.toULong())
+            }
+        }
+    }
+
+    /** Saves the ids still remembered; called after each accepted request. */
+    private fun saveSeen() {
+        val f = seenFile ?: return
+        runCatching {
+            val text = replay.entries(now().toULong()).joinToString("") { "${it.id.toHex()} ${it.expiry}\n" }
+            val tmp = File(f.path + ".tmp")
+            tmp.writeText(text)
+            tmp.renameTo(f)
+        }
+    }
 
     /**
      * A wake for push instance `instance` (a pairing id); its content does
@@ -87,6 +112,7 @@ class NtfyLink(
         } catch (e: Exception) {
             return NtfyOutcome.STALE_OR_REPLAYED
         }
+        saveSeen()
         val reply = { msg: Message ->
             val out = encodeEnvelope(Envelope(PhoneLink.PROTOCOL_VERSION, env.id, now().toULong(), msg))
             post(laptop, ntfyRespTopic(laptop.pairingKey), onewaySeal(identity, laptop.peer, out))

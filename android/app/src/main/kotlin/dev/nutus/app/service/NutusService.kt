@@ -209,6 +209,7 @@ class NutusService : Service() {
                         .onFailure { Log.w(TAG, "ntfy publish failed: $it") }
                 }
             },
+            seenFile = File(noBackupFilesDir, "ntfy-seen.txt"),
             fetch = { laptop, topic, since ->
                 runCatching { Push.poll(laptop, topic, since) }
                     .onFailure { Log.w(TAG, "ntfy poll failed: $it") }

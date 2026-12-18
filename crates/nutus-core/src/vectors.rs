@@ -1721,7 +1721,7 @@ pub struct EndpointVector {
 
 fn replay_steps() -> Vec<(Vec<u8>, u64, u64)> {
     let t = 1_800_000_000;
-    let (a, b, c) = (id("ntfy/a"), id("ntfy/b"), id("ntfy/c"));
+    let (a, b, c, d) = (id("ntfy/a"), id("ntfy/b"), id("ntfy/c"), id("ntfy/d"));
     vec![
         (a.clone(), t, t),             // fresh
         (a.clone(), t, t + 1),         // replay
@@ -1731,7 +1731,9 @@ fn replay_steps() -> Vec<(Vec<u8>, u64, u64)> {
         (b, t + 121, t + 2),           // replay
         (c.clone(), t + 100, t + 220), // fresh
         (c, t + 101, t + 220),         // same id, another ts: replay
-        (a, t + 240, t + 240),         // a was seen at t: forgotten after 240 s
+        (a, t + 240, t + 240),         // a was fresh until t + 120: forgotten
+        (d.clone(), t + 360, t + 240), // fresh, 120 s ahead
+        (d, t + 360, t + 480),         // 240 s later, still fresh: replay
     ]
 }
 

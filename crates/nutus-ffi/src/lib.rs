@@ -1093,6 +1093,35 @@ impl NtfyReplayCache {
             .map_err(|_| NutusError::State("replay cache poisoned".into()))?;
         Ok(c.check(&id, ts, now)?)
     }
+
+    /// The ids still remembered at `now`, to save across restarts.
+    pub fn entries(&self, now: u64) -> Result<Vec<SeenRequest>, NutusError> {
+        let mut c = self
+            .0
+            .lock()
+            .map_err(|_| NutusError::State("replay cache poisoned".into()))?;
+        Ok(c.entries(now)
+            .into_iter()
+            .map(|(id, expiry)| SeenRequest { id, expiry })
+            .collect())
+    }
+
+    /// Loads a saved id back after a restart.
+    pub fn remember(&self, id: Vec<u8>, expiry: u64) -> Result<(), NutusError> {
+        let mut c = self
+            .0
+            .lock()
+            .map_err(|_| NutusError::State("replay cache poisoned".into()))?;
+        c.remember(&id, expiry);
+        Ok(())
+    }
+}
+
+/// A request id the replay cache remembers until `expiry` (unix time).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SeenRequest {
+    pub id: Vec<u8>,
+    pub expiry: u64,
 }
 
 // ---------------------------------------------------------------------------

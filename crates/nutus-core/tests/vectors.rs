@@ -30,7 +30,7 @@ fn handshake_session() {
 
 #[test]
 fn ntfy() {
-    assert_eq!(run("ntfy.json"), 2 * 2 + 9 + 12 + 9);
+    assert_eq!(run("ntfy.json"), 2 * 2 + 11 + 12 + 9);
 }
 
 #[test]

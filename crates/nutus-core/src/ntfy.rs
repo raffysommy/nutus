@@ -21,8 +21,6 @@ pub const WAKE: &[u8] = b"wake";
 pub const TOPIC_LEN: usize = 32;
 /// A message's `ts` must be within this many seconds of the receiver's clock.
 pub const FRESH_SECS: u64 = 120;
-/// How long the phone remembers request ids.
-pub const REPLAY_SECS: u64 = 2 * FRESH_SECS;
 /// How long the laptop waits for a response over ntfy.
 pub const REQUEST_LIMIT_SECS: u64 = 60;
 /// Largest published body (a frame in base64), and largest attachment read.
@@ -111,9 +109,15 @@ pub fn check_fresh(ts: u64, now: u64) -> Result<(), NtfyError> {
 }
 
 /// The phone's memory of request ids (`ntfy.md`, "Checks").
+///
+/// Each id is kept until the timestamp it came with leaves the freshness
+/// window: after that [`check_fresh`] refuses the frame anyway, so nothing
+/// still acceptable is ever forgotten. The phone saves the cache
+/// ([`entries`](Self::entries)) and loads it back after a restart
+/// ([`remember`](Self::remember)).
 #[derive(Debug, Default)]
 pub struct ReplayCache {
-    /// id → when it was seen (receiver's clock).
+    /// id → the last receiver time at which its frame is still fresh.
     seen: HashMap<Vec<u8>, u64>,
 }
 
@@ -123,17 +127,35 @@ impl ReplayCache {
         Self::default()
     }
 
-    /// Accepts a request once: fresh, and its id not seen within
-    /// [`REPLAY_SECS`]. A refused request is not remembered.
+    /// Accepts a request once: fresh, and its id not seen while a frame
+    /// with it could still be fresh. A refused request is not remembered.
     pub fn check(&mut self, id: &[u8], ts: u64, now: u64) -> Result<(), NtfyError> {
         check_fresh(ts, now)?;
-        self.seen
-            .retain(|_, at| now.saturating_sub(*at) < REPLAY_SECS);
+        self.forget_expired(now);
         if self.seen.contains_key(id) {
             return Err(NtfyError::Replay);
         }
-        self.seen.insert(id.to_vec(), now);
+        self.seen.insert(id.to_vec(), ts.saturating_add(FRESH_SECS));
         Ok(())
+    }
+
+    /// Remembers `id` until `expiry` (receiver time), as saved from
+    /// [`entries`](Self::entries); the later expiry wins.
+    pub fn remember(&mut self, id: &[u8], expiry: u64) {
+        let e = self.seen.entry(id.to_vec()).or_insert(expiry);
+        *e = (*e).max(expiry);
+    }
+
+    /// The ids still remembered at `now`, with their expiry, for saving.
+    pub fn entries(&mut self, now: u64) -> Vec<(Vec<u8>, u64)> {
+        self.forget_expired(now);
+        let mut v: Vec<_> = self.seen.iter().map(|(k, e)| (k.clone(), *e)).collect();
+        v.sort();
+        v
+    }
+
+    fn forget_expired(&mut self, now: u64) {
+        self.seen.retain(|_, expiry| now <= *expiry);
     }
 
     #[must_use]
@@ -252,6 +274,32 @@ mod tests {
     }
 
     #[test]
+    fn replay_window_edge() {
+        // Seen at t with a timestamp 120 s ahead: still fresh at t + 240.
+        let t = 1_800_000_000;
+        let mut c = ReplayCache::new();
+        c.check(b"d", t + 120, t).unwrap();
+        assert_eq!(c.check(b"d", t + 120, t + 240), Err(NtfyError::Replay));
+        assert_eq!(c.check(b"d", t + 120, t + 241), Err(NtfyError::Stale));
+    }
+
+    #[test]
+    fn replay_cache_survives_a_restart() {
+        let t = 1_800_000_000;
+        let mut c = ReplayCache::new();
+        c.check(b"a", t, t).unwrap();
+        c.check(b"b", t - 100, t).unwrap();
+        let saved = c.entries(t + 30);
+        assert_eq!(saved, vec![(b"a".to_vec(), t + 120)]);
+        let mut d = ReplayCache::new();
+        for (id, expiry) in &saved {
+            d.remember(id, *expiry);
+        }
+        assert_eq!(d.check(b"a", t, t + 60), Err(NtfyError::Replay));
+        assert!(d.entries(t + 121).is_empty());
+    }
+
+    #[test]
     fn topic() {
         let t = resp_topic(&[7; 32]).unwrap();
         assert_eq!(t.len(), 32);
@@ -339,9 +387,14 @@ mod tests {
         assert_eq!(c.check(&[2; 16], now + 121, now), Err(NtfyError::Stale));
         // A refused request is not remembered.
         assert_eq!(c.check(&[2; 16], now + 120, now), Ok(()));
-        // Ids are forgotten after 240 s; by then their ts is stale anyway.
+        // Ids are forgotten once their ts is stale: [1] (ts now) is gone at
+        // now + 240, [2] (ts now + 120) is still fresh and kept.
         assert_eq!(c.check(&[3; 16], now + 240, now + 240), Ok(()));
-        assert_eq!(c.len(), 1);
+        assert_eq!(c.len(), 2);
+        assert_eq!(
+            c.check(&[2; 16], now + 120, now + 240),
+            Err(NtfyError::Replay)
+        );
         assert_eq!(c.check(&[1; 16], now, now + 240), Err(NtfyError::Stale));
     }
 
