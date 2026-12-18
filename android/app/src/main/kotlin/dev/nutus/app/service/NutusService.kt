@@ -302,6 +302,7 @@ class NutusService : Service() {
         // Its known hosts and trust-always rules go with it.
         if (gone != null && keys.laptops.none { it.fingerprint == gone.fingerprint }) signKeys.forgetLaptop(gone.fingerprint)
         Nutus.update { it.copy(laptops = keys.laptops, sshKeys = signKeys.all) }
+        pushChanged()
         rotate()
     }
 
@@ -548,6 +549,8 @@ class NutusService : Service() {
                 Nutus.update {
                     it.copy(pairing = null, laptops = keys.laptops, error = null, notice = "Paired with ${e.laptop.name}")
                 }
+                // The new laptop is reachable away from Bluetooth if a push is set up.
+                pushChanged()
                 rotate()
             }
             is LinkEvent.PairingFailed -> {

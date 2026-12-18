@@ -182,6 +182,13 @@ class MainActivity : ComponentActivity() {
 
     /** Away from Bluetooth: choose the UnifiedPush distributor, then register every laptop. */
     private fun setUpPush() {
+        // The Google build is woken through Firebase: no distributor to choose.
+        // Fetch the token again in case it failed, and refresh the screen.
+        if (dev.nutus.app.push.PushFlavor.BUILT_IN) {
+            dev.nutus.app.push.PushFlavor.start(this)
+            Nutus.service?.pushChanged()
+            return
+        }
         if (dev.nutus.app.push.Push.distributors(this).isEmpty()) {
             Nutus.update { it.copy(error = getString(R.string.away_no_distributor)) }
             return
