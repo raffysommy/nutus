@@ -55,6 +55,9 @@
     <string name="trust_always">Always allow this host for this key</string>
     <string name="approve_why">Asked because: %1$s</string>
     <string name="approve">Approve</string>
+    <string name="auth_failed">Not approved: %1$s</string>
+    <string name="no_screen_lock_title">No screen lock</string>
+    <string name="no_screen_lock_text">Set a PIN, pattern or password. Without one nothing is approved automatically, and approvals need a screen lock.</string>
     <string name="decline">Decline</string>
     <string name="totp_given_title">Code given for %1$s</string>
     <plurals name="given_count">

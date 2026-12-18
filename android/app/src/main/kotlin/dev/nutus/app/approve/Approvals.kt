@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import dev.nutus.app.R
 import dev.nutus.core.fido.FidoApprover
@@ -290,6 +291,11 @@ class Approvals(private val context: Context) : Approver, SshApprover, FidoAppro
 /**
  * "Unlocked in the last hour" (docs/design/keys-and-approvals.md, "The approval policy"): the last
  * screen unlock (`ACTION_USER_PRESENT`) or biometric in this app.
+ *
+ * Only a real unlock counts. A phone with no secure lock screen has none, so it never approves
+ * automatically. A phone that Smart Lock (a trust agent) or the "lock after timeout" grace period
+ * keeps unlocked behind a showing keyguard, or with the screen off, is not "unlocked now": it
+ * counts from the last unlock.
  */
 object UnlockTracker {
     @Volatile
@@ -299,11 +305,22 @@ object UnlockTracker {
         last = SystemClock.elapsedRealtime()
     }
 
-    /** Seconds since the last unlock; 0 while the phone is unlocked now. */
+    /**
+     * Seconds since the last unlock; 0 while the phone is in use unlocked; null with no secure lock
+     * screen or no unlock seen.
+     */
     fun sinceUnlock(context: Context): Long? {
         val km = context.getSystemService(KeyguardManager::class.java)
-        if (!km.isDeviceLocked) return 0
+        if (!km.isDeviceSecure) return null
+        if (inUse(context)) return 0
         return last?.let { (SystemClock.elapsedRealtime() - it) / 1000 }
+    }
+
+    /** Screen on, no keyguard showing and the device unlocked. */
+    private fun inUse(context: Context): Boolean {
+        val km = context.getSystemService(KeyguardManager::class.java)
+        val pm = context.getSystemService(PowerManager::class.java)
+        return pm.isInteractive && !km.isKeyguardLocked && !km.isDeviceLocked
     }
 
     /** Registers for unlocks; the receiver lives as long as `context`. */
@@ -323,7 +340,8 @@ object UnlockTracker {
         } else {
             context.registerReceiver(r, filter)
         }
-        if (!context.getSystemService(KeyguardManager::class.java).isDeviceLocked) mark()
+        val km = context.getSystemService(KeyguardManager::class.java)
+        if (km.isDeviceSecure && inUse(context)) mark()
         return r
     }
 }

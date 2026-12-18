@@ -83,7 +83,11 @@ last unlocked and what was approved recently.
 *Ask* means the approval screen and a biometric or the screen lock. Keys of
 level `per-use` always ask, whatever the table says. "Unlocked in the last
 hour" means a screen unlock or a biometric in the past 60 minutes; for
-`window` keys the Keystore enforces the same hour in hardware.
+`window` keys the Keystore enforces the same hour in hardware. Only a real
+unlock counts: the phone is "unlocked now" only with the screen on and no
+keyguard showing. A phone kept unlocked by Smart Lock or by the "lock after
+timeout" grace period counts from its last unlock, and a phone with no
+secure screen lock never approves automatically (the app warns about it).
 
 ```mermaid
 flowchart TD
