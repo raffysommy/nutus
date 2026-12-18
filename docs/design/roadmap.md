@@ -61,6 +61,11 @@ without a prompt.
 
 ## Later
 
+- **Post-quantum forward secrecy:** an ephemeral ML-KEM key per Bluetooth
+  session (sent in session-1, encapsulated to in session-2, with the PSK
+  derived from both shared secrets). New frame types and vectors.
+- **Zeroizing Noise state:** a zeroizing X25519 and cipher resolver for
+  snow, or a patched snow, so session keys leave no copies in memory.
 - **Several phones per laptop**, for example a backup phone.
 - **Fuzzing** of CBOR decoding, Bluetooth reassembly, SSHSIG and CTAP2
   parsing with `cargo-fuzz`.

@@ -19,7 +19,7 @@ This threat model has not yet had an external review.
 | Private keys (SSH, Git, OpenPGP, PKCS#11, passkeys) | Phone Keystore (StrongBox or TEE); wrapped Ed25519 imports sealed under a Keystore key | Non-exportable keys, purpose checks, the approval policy |
 | TOTP secrets | Phone Keystore, as HMAC keys | Origin allow-lists, Bluetooth only, rate limit |
 | Pairing keys | Phone (Keystore or vault) and laptop (OS keyring or 0600 files) | Device security; unpairing revokes |
-| Imported private keys in transit | Laptop memory, then a Noise Bluetooth session | Hybrid post-quantum encryption, Bluetooth only, zeroized after use |
+| Imported private keys in transit | Laptop memory, then a Noise Bluetooth session | Hybrid X25519 + ML-KEM encryption (post-quantum only while the phone's static ML-KEM key stays secret), Bluetooth only, zeroized after use |
 | Approvals and the audit log | Phone | Only the phone's user can approve; the log is on the phone |
 | Metadata (when requests happen, which phone) | ntfy server, push services, Bluetooth air | Minimised: content-free wakes, rotating advertising tags, self-hosting option |
 
@@ -109,6 +109,17 @@ These hold in every change:
 - **Metadata:** a third-party ntfy server and push services learn when the
   phone is used away from Bluetooth; self-hosting ntfy reduces this.
 - **Walk-away lock** is a convenience, not a security boundary.
+- **Harvest now, decrypt later** needs more than a quantum computer: also
+  the phone's static ML-KEM key, because every session encapsulates to it.
+  With both, recorded Bluetooth sessions (and imported keys) can be read;
+  there is no post-quantum forward secrecy yet
+  ([secure-channel.md](secure-channel.md#post-quantum)).
+- **Noise key state is not wiped.** The Noise library (snow 0.10) does not
+  zeroize its keys: the laptop's static X25519 key as handed to it, the
+  ephemerals, the PSK and the transport keys can stay in freed memory or on
+  the stack after a session. Reading them needs root, a core dump, swap or
+  hibernation, and it weakens forward secrecy for sessions whose keys are
+  still there.
 
 ## Out of scope
 
