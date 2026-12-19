@@ -163,7 +163,9 @@ once, even across a restart (`protocol/ntfy.md`, "Checks").
   only. It adds link encryption and lets the phone accept only bonded
   laptops; security does not depend on it.
 - **Session:** the laptop pings every 30 s when idle and reconnects with a
-  backoff from 1 s to 30 s.
+  backoff from 1 s to 30 s. While it looks for a phone it re-reads the
+  pairings every 5 s, so a phone paired or unpaired meanwhile is picked up
+  without a restart.
 - **Battery:** the phone advertises every 250 ms while a paired laptop is
   away, and every 1 s once all are connected or none was seen for 10
   minutes. On a connected link it asks for a balanced connection interval
