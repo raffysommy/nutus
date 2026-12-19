@@ -1,6 +1,6 @@
 {
   "name": "nutus-extension",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "nutus browser extension: fills TOTP codes from the phone on allow-listed origins",
   "license": "GPL-3.0-or-later",
