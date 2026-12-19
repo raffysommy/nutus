@@ -2165,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "nutus"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "base64ct",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "nutus-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aes",
  "base64ct",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "nutus-ffi"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "nutus-core",
  "serde_json",
@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "nutus-pkcs11"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "cryptoki",
  "cryptoki-sys",

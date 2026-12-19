@@ -51,8 +51,8 @@ android {
         applicationId = "dev.nutus.app"
         minSdk = libs.versions.min.sdk.get().toInt()
         targetSdk = libs.versions.target.sdk.get().toInt()
-        versionCode = 5
-        versionName = "0.3.1"
+        versionCode = 6
+        versionName = "0.3.2"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
