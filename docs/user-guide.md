@@ -123,8 +123,21 @@ From now on the laptop reconnects by itself whenever the phone is in range.
 In the app, open **Keys**, tap **Create key**, choose **SSH logins**, give
 it a name (for example "work laptop") and keep the recommended setting.
 
-Tell SSH to use nutus: add the line for your system at the top of
-`~/.ssh/config` (`nutus status` prints the same path):
+Tell SSH to use nutus for every host:
+
+```sh
+nutus ssh setup
+```
+
+It adds an `IdentityAgent` line for the nutus agent in a marked block at
+the top of `~/.ssh/config`, so it wins over any agent set further down (for
+example a password manager's), and keeps the previous file as
+`~/.ssh/config.nutus-backup`. `nutus ssh setup --remove` takes the block out
+again.
+
+To do it by hand instead, or only for some hosts, add the line for your
+system at the top of `~/.ssh/config` or inside a `Host` block (`nutus
+status` prints the same path):
 
 ```
 # Linux

@@ -173,6 +173,14 @@ enum SshCmd {
     /// Print the phone's SSH keys as `authorized_keys` lines (through the
     /// agent; cached keys while the phone is away).
     Keys,
+    /// Use the phone's keys for every host: adds an `IdentityAgent` line for
+    /// the nutus agent at the top of ~/.ssh/config, which wins over any
+    /// other agent set further down (a copy of the old file is kept).
+    Setup {
+        /// Take the nutus lines out of ~/.ssh/config again.
+        #[arg(long)]
+        remove: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -394,6 +402,9 @@ async fn run(cmd: Cmd) -> Result<(), Error> {
             keep,
         } => import(&paths, &file, purpose, protection, label, keep).await,
         Cmd::Rotate { key, alg, label } => rotate(&paths, key, alg, label).await,
+        Cmd::Ssh {
+            cmd: SshCmd::Setup { remove },
+        } => ssh_setup(&paths, remove),
         Cmd::Ssh { cmd: SshCmd::Keys } => {
             let keys = nutus::ssh_agent::client_list(&nutus::ssh_agent::socket(&paths)).await?;
             if keys.is_empty() {
@@ -765,6 +776,31 @@ async fn git_setup(
             public.display(),
             key.info.label
         );
+    }
+    Ok(())
+}
+
+fn ssh_setup(paths: &Paths, remove: bool) -> Result<(), Error> {
+    use nutus::ssh_config::{self, Outcome};
+    let base = directories::BaseDirs::new().ok_or("no home directory")?;
+    let config = ssh_config::path(base.home_dir());
+    let socket = nutus::ssh_agent::socket(paths);
+    let shown = config.display();
+    match ssh_config::apply(&config, &socket, remove).map_err(|e| format!("{shown}: {e}"))? {
+        Outcome::Added | Outcome::Updated => {
+            println!(
+                "{shown}: every host now uses the nutus agent ({})",
+                socket.display()
+            );
+            println!(
+                "the previous file is in {shown}.nutus-backup; undo with `nutus ssh setup --remove`"
+            );
+        }
+        Outcome::Unchanged => println!("{shown}: already set up"),
+        Outcome::Removed => {
+            println!("{shown}: nutus lines removed (previous file in {shown}.nutus-backup)")
+        }
+        Outcome::NotPresent => println!("{shown}: no nutus lines to remove"),
     }
     Ok(())
 }
