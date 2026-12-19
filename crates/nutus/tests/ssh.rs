@@ -425,3 +425,60 @@ async fn git_signs_through_ssh_keygen() {
         [5]
     );
 }
+
+/// One key imported twice, once per purpose: the agent lists the same
+/// public key twice and must pick the copy whose purpose fits.
+#[tokio::test(flavor = "multi_thread")]
+async fn same_key_for_logins_and_git() {
+    let (git, signer) = phone_key_for(1, Purpose::GitSsh);
+    let mut ssh_copy = git.clone();
+    ssh_copy.key_id = vec![2; 16];
+    ssh_copy.purpose = Purpose::SshAuth;
+    // The Git copy comes first, as it did when the login copy was refused.
+    let (dir, sock, phone) = agent(vec![(git, signer.clone()), (ssh_copy, signer)]).await;
+    let keys = list(&sock).await;
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0].0, keys[1].0);
+    let key = keys[0].0.clone();
+
+    // A login uses the SSH copy.
+    let sid = [7u8; 32];
+    let mut s = UnixStream::connect(&sock).await.unwrap();
+    assert_eq!(
+        call(&mut s, &bind_msg(&host(9), &sid, false, false)).await,
+        [6]
+    );
+    let data = userauth(&sid, &key);
+    let r = call(&mut s, &sign_msg(&key, &data)).await;
+    assert_eq!(r[0], 14, "sign response");
+    let sig = ssh::Reader::new(&r[1..]).string().unwrap();
+    ssh::verify(&ssh::parse_key(&key).unwrap(), &data, sig).unwrap();
+    assert_eq!(phone.ssh_seen.lock().unwrap().len(), 1);
+
+    // A Git signature uses the Git copy.
+    let line = format!(
+        "ecdsa-sha2-nistp256 {}",
+        ssh::authorized_key(&ssh::parse_key(&key).unwrap(), "")
+            .split(' ')
+            .nth(1)
+            .unwrap()
+    );
+    let git_pub = dir.path().join("git.pub");
+    std::fs::write(&git_pub, line).unwrap();
+    let s = sock.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        keygen(
+            &s,
+            &["-Y", "sign", "-n", "git", "-f", git_pub.to_str().unwrap()],
+            b"tree 0\n",
+        )
+    })
+    .await
+    .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(phone.sshsig_seen.lock().unwrap().len(), 1);
+}
