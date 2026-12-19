@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/nutus-core", "crates/nutus", "crates/nutus-ffi", "crates/nutus-pkcs11"]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0-or-later"

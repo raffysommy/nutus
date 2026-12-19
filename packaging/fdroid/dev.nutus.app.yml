@@ -169,9 +169,34 @@ Builds:
       - export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
     ndk: 30.0.16248370
 
+  - versionName: 0.3.3
+    versionCode: 7
+    commit: v0.3.3
+    subdir: android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y python3
+    gradle:
+      - foss
+    prebuild:
+      # The foss flavor has no Google code; drop the gms flavor's Firebase
+      # dependency and config so the scanner sees none either.
+      - sed -i -e '/firebase/d' build.gradle.kts ../gradle/libs.versions.toml
+      - rm -rf src/gms
+      # The toolchain itself is pinned by rust-toolchain.toml.
+      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+      - source $HOME/.cargo/env
+      - cd ../.. && (rustup show active-toolchain || rustup toolchain install)
+      - cargo install --locked cargo-ndk@4.1.2
+    build:
+      - source $HOME/.cargo/env
+      - export RUSTFLAGS="--remap-path-prefix=$(cd ../.. && pwd -P)=/nutus --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME=/home"
+      - export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+    ndk: 30.0.16248370
+
 AllowedAPKSigningKeys: 6712002f867db2e6999b8c883ff29b7e1d8272f7c2abcf20282e088cc2a9a8a0
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: 0.3.2
-CurrentVersionCode: 6
+CurrentVersion: 0.3.3
+CurrentVersionCode: 7

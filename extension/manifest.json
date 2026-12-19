@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "nutus",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Fills TOTP codes from your phone on the sites you allow.",
   "icons": {
     "16": "icons/icon-16.png",

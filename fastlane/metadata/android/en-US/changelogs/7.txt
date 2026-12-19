@@ -1,0 +1,1 @@
+Fix for the laptop's SSH agent: a key imported both for SSH logins and for Git signing now works for both. No changes in the app.
