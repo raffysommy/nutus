@@ -329,3 +329,78 @@ async fn daemon_reconnects_after_30_minutes_off() {
     drop(cmd_tx);
     d.await.unwrap();
 }
+
+/// Finds only the phone paired as `present`; any other is never in range.
+struct OnlyPresent {
+    phone: Arc<FakePhone>,
+    present: Vec<u8>,
+    lists: Mutex<Vec<usize>>,
+}
+
+#[async_trait]
+impl Connector for OnlyPresent {
+    async fn connect(
+        &self,
+        targets: &[Target],
+    ) -> Result<(usize, Box<dyn Transport>), TransportError> {
+        self.lists.lock().unwrap().push(targets.len());
+        let Some(i) = targets.iter().position(|t| t.pairing.id == self.present) else {
+            std::future::pending::<()>().await;
+            unreachable!();
+        };
+        let (l, p) = loopback::pair();
+        let phone = self.phone.clone();
+        tokio::spawn(async move { phone.serve(&p, &mut Served::default()).await });
+        Ok((i, Box::new(l)))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn daemon_picks_up_a_pairing_made_while_it_scans() {
+    let r = rig().await;
+    let target = |pairing: Pairing| Target {
+        pairing,
+        adv_key: zeroize::Zeroizing::new(r.phone.adv_key.clone()),
+        pairing_key: zeroize::Zeroizing::new(vec![0; 32]),
+    };
+    // An old pairing whose phone is gone; the daemon scans for it.
+    let mut gone = r.pairing.clone();
+    gone.id = vec![0xee; gone.id.len()];
+    let pairings = Arc::new(Mutex::new(vec![target(gone)]));
+    let connector = Arc::new(OnlyPresent {
+        phone: r.phone.clone(),
+        present: r.pairing.id.clone(),
+        lists: Mutex::new(Vec::new()),
+    });
+    let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
+    let (st_tx, st_rx) = watch::channel(LinkStatus::default());
+    let (c, p, laptop) = (connector.clone(), pairings.clone(), r.laptop);
+    let d = tokio::spawn(async move {
+        daemon::run(
+            &laptop,
+            "laptop",
+            || p.lock().unwrap().clone(),
+            c.as_ref(),
+            &mut cmd_rx,
+            &st_tx,
+            &Timing::default(),
+            &Backoff::default(),
+            None,
+        )
+        .await;
+    });
+
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(!st_rx.borrow().connected);
+    assert_eq!(*connector.lists.lock().unwrap(), [1]);
+
+    // `nutus pair` adds the phone that is here, without a restart.
+    pairings.lock().unwrap().push(target(r.pairing.clone()));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(st_rx.borrow().connected);
+    assert_eq!(*connector.lists.lock().unwrap(), [1, 2]);
+    ping(&cmd_tx).await.unwrap();
+
+    drop(cmd_tx);
+    d.await.unwrap();
+}

@@ -73,8 +73,12 @@ impl Default for Backoff {
     }
 }
 
-/// Runs until `commands` closes. `targets` is called before each attempt,
-/// so pairings made or removed meanwhile take effect. Without a session,
+/// How often the daemon re-reads the pairings while it waits for a phone.
+const RELOAD_EVERY: Duration = Duration::from_secs(5);
+
+/// Runs until `commands` closes. `targets` is called before each attempt
+/// and every [`RELOAD_EVERY`] while waiting for a phone: a pairing made or
+/// removed meanwhile restarts the search with the new list. Without a session,
 /// requests go to `fallback`, or are refused when there is none.
 #[allow(clippy::too_many_arguments)]
 pub async fn run<F>(
@@ -111,8 +115,13 @@ pub async fn run<F>(
                     Some(cmd) => not_connected(fallback, &list, cmd, status),
                     None => return,
                 },
-                // Re-read the pairings now and then while nothing is paired.
-                () = tokio::time::sleep(Duration::from_secs(5)), if list.is_empty() => break None,
+                // Re-read the pairings now and then; search again if they changed.
+                () = tokio::time::sleep(RELOAD_EVERY) => {
+                    if changed(&list, &targets()) {
+                        tracing::info!("pairings changed; looking for the phones again");
+                        break None;
+                    }
+                }
             }
         };
         let Some(connected) = connected else {
@@ -209,4 +218,13 @@ fn not_connected(
         Some(f) => f.serve(targets, cmd, status.subscribe()),
         None => cmd.refuse("no phone connected"),
     }
+}
+
+/// Whether the phones to look for differ between two lists of targets.
+fn changed(old: &[Target], new: &[Target]) -> bool {
+    old.len() != new.len()
+        || old
+            .iter()
+            .zip(new)
+            .any(|(a, b)| a.pairing.id != b.pairing.id || a.adv_key != b.adv_key)
 }
