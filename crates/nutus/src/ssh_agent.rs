@@ -407,11 +407,10 @@ async fn sign(ctx: &Ctx, conn: &Conn, body: &[u8]) -> Result<Vec<u8>, String> {
     if !cached.iter().any(|k| k.blob == blob) {
         cached = keys(ctx).await;
     }
-    let key = cached
-        .into_iter()
-        .find(|k| k.blob == blob)
-        .ok_or("not a key of the phone")?;
     let sshsig = data.starts_with(ssh::SSHSIG_MAGIC);
+    // The same key may be imported twice, once per purpose: take the copy
+    // whose purpose fits the request, else any copy (refused below).
+    let key = pick(cached, blob, sshsig).ok_or("not a key of the phone")?;
     // One purpose per key: SSHSIG data only for Git keys, logins only for
     // SSH keys. The phone refuses the other combinations too.
     match (sshsig, &key.info.purpose) {
@@ -471,6 +470,21 @@ async fn sign(ctx: &Ctx, conn: &Conn, body: &[u8]) -> Result<Vec<u8>, String> {
         reported,
     };
     finish(ctx, &key, data, req).await
+}
+
+/// The key with public key `blob` for a request: the Git signing copy for
+/// SSHSIG data, the SSH copy for a login; any copy when none fits.
+fn pick(keys: Vec<AgentKey>, blob: &[u8], sshsig: bool) -> Option<AgentKey> {
+    let wanted = if sshsig {
+        Purpose::GitSsh
+    } else {
+        Purpose::SshAuth
+    };
+    let mut same: Vec<_> = keys.into_iter().filter(|k| k.blob == blob).collect();
+    match same.iter().position(|k| k.info.purpose == wanted) {
+        Some(i) => Some(same.swap_remove(i)),
+        None => same.into_iter().next(),
+    }
 }
 
 /// What the agent calls a key: its label, marked for Git keys.
