@@ -157,7 +157,9 @@ class NutusService : Service() {
                 Nutus.update { it.copy(sshKeys = signKeys.all) }
             },
             record = audit::ssh,
+            approved = ::recheck,
         )
+        UnlockTracker.onUnlock = ::recheck
         responder = TotpResponder(
             accounts = { totp.all },
             hmac = totp::hmac,
@@ -276,6 +278,7 @@ class NutusService : Service() {
 
     override fun onDestroy() {
         Nutus.service = null
+        UnlockTracker.onUnlock = null
         scope.cancel()
         Nutus.update { it.copy(running = false, connectedLaptop = null, pairing = null) }
         unlockReceiver?.let { runCatching { unregisterReceiver(it) } }
@@ -404,6 +407,11 @@ class NutusService : Service() {
 
     private val requests = RequestHandler { laptop, msg, via, reply -> handle(laptop, msg, via, { true }, reply) }
 
+    /** An unlock or an approval: requests on the screen may now pass without asking. */
+    private fun recheck() {
+        if (!worker.isShutdown) work.sign({ true }, {}) { ssh.recheck() }
+    }
+
     /** `wanted`: whether the laptop still waits when a queued signature's turn comes. */
     private fun handle(laptop: PairedLaptop, msg: Message, via: Via, wanted: () -> Boolean, reply: (Message) -> Unit) {
         when (msg) {
@@ -414,7 +422,7 @@ class NutusService : Service() {
             is Message.SignRequest -> work.sign(
                 wanted = wanted,
                 failed = { reply(Message.SignResponse(SignResponse.Failure(Failure(FailureStatus.Error, "internal error")))) },
-            ) { ssh.request(laptop, msg.v1, via) { reply(Message.SignResponse(it)) } }
+            ) { ssh.request(laptop, msg.v1, via, wanted) { reply(Message.SignResponse(it)) } }
             // Proximity only: NtfyLink refuses it, and the responder checks again.
             is Message.CtapRequest -> fido.request(laptop, msg.v1, via) { reply(Message.CtapResponse(it)) }
             // Proximity only: NtfyLink refuses these before they get here.

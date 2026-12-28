@@ -162,8 +162,14 @@ class GitView(
 
 /** Asks the user; `done` is called once: approval, or null with false (declined) or null (timeout). */
 interface SshApprover {
-    fun ask(view: SshView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit)
-    fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit)
+    fun ask(view: SshView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit): Prompt
+    fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit): Prompt
+}
+
+/** A question on the screen. */
+fun interface Prompt {
+    /** Takes it back unanswered: `done` is not called any more. False if it was answered already. */
+    fun withdraw(): Boolean
 }
 
 /** What happened to a request, for notifications and the audit log. */
@@ -198,6 +204,8 @@ class SshResponder(
     /** Records an approved host for the key and laptop; `true` = trust always. */
     private val remember: (SshKey, PairedLaptop, SshHost, Boolean) -> Unit,
     private val record: (SshEvent) -> Unit,
+    /** The user approved a request: call [recheck] soon, where requests are handled. */
+    private val approved: () -> Unit = {},
 ) {
     private val signed = ArrayDeque<Long>()
 
@@ -217,7 +225,39 @@ class SshResponder(
     /** Last approval of a Git signature, per laptop and key (unix seconds). */
     private val gitApproved = HashMap<String, Long>()
 
-    fun request(laptop: PairedLaptop, req: SignRequest, via: Via, reply: (SignResponse) -> Unit) {
+    /** A request on the screen, waiting for the user. */
+    private class Waiting(val recheck: (Waiting) -> Unit) {
+        @Volatile
+        var prompt: Prompt? = null
+    }
+
+    private val waiting = LinkedHashSet<Waiting>()
+
+    /** Shows a question with `show`, and keeps the request for [recheck] until it is answered. */
+    private fun wait(recheck: (Waiting) -> Unit, show: (answered: () -> Unit) -> Prompt) {
+        val w = Waiting(recheck)
+        synchronized(waiting) { waiting += w }
+        w.prompt = show { synchronized(waiting) { waiting -= w } }
+    }
+
+    /** Takes a waiting request's question back; false if the user was quicker. */
+    private fun withdraw(w: Waiting): Boolean {
+        if (w.prompt?.withdraw() != true) return false
+        synchronized(waiting) { waiting -= w }
+        return true
+    }
+
+    /**
+     * Decides the waiting requests again, after an unlock or an approval:
+     * what the policy would now sign without asking is signed and its
+     * question goes away. The policy is the one for a new request, so
+     * nothing passes that would not pass if the laptop asked again. Call it
+     * where [request] is called: one request at a time.
+     */
+    fun recheck() = synchronized(waiting) { waiting.toList() }.forEach { it.recheck(it) }
+
+    /** `wanted`: whether the laptop still waits for the answer. */
+    fun request(laptop: PairedLaptop, req: SignRequest, via: Via, wanted: () -> Boolean = { true }, reply: (SignResponse) -> Unit) {
         fun refuse(key: String, why: String) {
             reply(SignResponse.Failure(Failure(FailureStatus.Denied, why)))
             record(SshEvent(now(), laptop.name, key, null, emptyList(), "refused", why))
@@ -228,15 +268,15 @@ class SshResponder(
         if (req.purpose != key.purpose) return refuse(key.label, "wrong purpose for this key")
         when {
             key.purpose == Purpose.GitSsh && req.payload.kind == PayloadKind.Sshsig ->
-                return git(laptop, key, req, via, reply, ::refuse)
+                return git(laptop, key, req, via, wanted, reply, ::refuse)
             key.purpose == Purpose.OpenPgp && req.payload.kind == PayloadKind.OpenPgpV4 ->
-                return git(laptop, key, req, via, reply, ::refuse)
+                return git(laptop, key, req, via, wanted, reply, ::refuse)
             // A bare digest could be a certification or a key binding: never.
             key.purpose == Purpose.OpenPgp && req.payload.kind == PayloadKind.OpenPgp ->
                 return refuse(key.label, "bare OpenPGP digests are no longer signed: update nutus on the laptop")
             key.purpose == Purpose.OpenPgp -> return refuse(key.label, "this key only makes OpenPGP signatures")
             key.purpose == Purpose.Pkcs11 && req.payload.kind == PayloadKind.Pkcs11 ->
-                return git(laptop, key, req, via, reply, ::refuse)
+                return git(laptop, key, req, via, wanted, reply, ::refuse)
             key.purpose == Purpose.Pkcs11 -> return refuse(key.label, "this key only makes PKCS#11 signatures")
             key.purpose == Purpose.SshAuth && req.payload.kind == PayloadKind.Ssh -> {}
             key.purpose == Purpose.GitSsh -> return refuse(key.label, "this key only signs Git objects")
@@ -249,32 +289,34 @@ class SshResponder(
             return refuse(key.label, e.message ?: "invalid request")
         }
         val dest = check.destination
-        // Known and trusted per laptop: pairing another laptop inherits nothing.
-        val hosts = key.knownHosts.filter { it.appliesTo(laptop) }
-        val known = dest?.let { d -> hosts.any { it.fingerprint == d.fingerprint } }
-        val trusted = dest != null && hosts.any { it.fingerprint == dest.fingerprint && it.trusted }
         val hostSlot = dest?.let { laptop.idHex + ":" + key.idHex + ":" + it.fingerprint }
-        val sinceHostApproval = hostSlot?.let { h -> synchronized(this) { hostApproved[h] } }
-            ?.let { (now() - it).coerceAtLeast(0) }
-        val facts = SshFacts(
-            via = via,
-            protection = key.protection,
-            knownHost = known,
-            forwarded = check.hops.isNotEmpty(),
-            trusted = trusted,
-            sinceUnlock = sinceUnlock()?.toULong(),
-            unlockWindow = unlockWindow().toULong(),
-            signsLast10Min = signsLast10Min().toUInt(),
-            paused = paused(),
-            sinceHostApproval = sinceHostApproval?.toULong(),
-        )
+        // Read afresh for each decision: approvals add known hosts.
+        val facts = {
+            // Known and trusted per laptop: pairing another laptop inherits nothing.
+            val hosts = keys().firstOrNull { it.id.contentEquals(key.id) }?.knownHosts.orEmpty().filter { it.appliesTo(laptop) }
+            val sinceHostApproval = hostSlot?.let { h -> synchronized(this) { hostApproved[h] } }
+                ?.let { (now() - it).coerceAtLeast(0) }
+            SshFacts(
+                via = via,
+                protection = key.protection,
+                knownHost = dest?.let { d -> hosts.any { it.fingerprint == d.fingerprint } },
+                forwarded = check.hops.isNotEmpty(),
+                trusted = dest != null && hosts.any { it.fingerprint == dest.fingerprint && it.trusted },
+                sinceUnlock = sinceUnlock()?.toULong(),
+                unlockWindow = unlockWindow().toULong(),
+                signsLast10Min = signsLast10Min().toUInt(),
+                paused = paused(),
+                sinceHostApproval = sinceHostApproval?.toULong(),
+            )
+        }
+        val first = facts()
         val view = { why: String ->
             SshView(
                 laptop = laptop.name,
                 key = key,
                 destination = dest,
                 hops = check.hops,
-                newHost = known == false,
+                newHost = first.knownHost == false,
                 user = check.user,
                 reported = req.reported,
                 why = why,
@@ -285,28 +327,36 @@ class SshResponder(
         val event = { outcome: String, why: String? ->
             record(SshEvent(now(), laptop.name, key.label, dest?.fingerprint, check.hops.map { it.fingerprint }, outcome, why))
         }
-        val ask = { why: String ->
-            val crypto = signer.prepare(key, req.flags)
-            approver.ask(view(why), crypto) { ok, approval ->
-                when {
-                    ok == true && approval != null -> {
-                        if (dest != null) remember(key, laptop, dest, approval.trustAlways)
-                        if (hostSlot != null) synchronized(this) { hostApproved[hostSlot] = now() }
-                        sign(key, req, approval.authenticated, reply, retry = null) { o, w -> event(o, w ?: why) }
-                    }
-                    ok == false -> {
-                        reply(SignResponse.Failure(Failure(FailureStatus.Denied, "declined on the phone")))
-                        event("denied", why)
-                    }
-                    else -> {
-                        reply(SignResponse.Failure(Failure(FailureStatus.Timeout, null)))
-                        event("timeout", why)
+        fun ask(why: String) {
+            val again = { w: Waiting ->
+                if (wanted() && sshPolicy(facts()) is Decision.Allow && withdraw(w)) {
+                    sign(key, req, null, reply, retry = { ask(NEEDS_AUTH) }) { o, e -> event(o, e) }
+                }
+            }
+            wait(again) { answered ->
+                approver.ask(view(why), signer.prepare(key, req.flags)) { ok, approval ->
+                    answered()
+                    when {
+                        ok == true && approval != null -> {
+                            if (dest != null) remember(key, laptop, dest, approval.trustAlways)
+                            if (hostSlot != null) synchronized(this) { hostApproved[hostSlot] = now() }
+                            sign(key, req, approval.authenticated, reply, retry = null) { o, w -> event(o, w ?: why) }
+                            approved()
+                        }
+                        ok == false -> {
+                            reply(SignResponse.Failure(Failure(FailureStatus.Denied, "declined on the phone")))
+                            event("denied", why)
+                        }
+                        else -> {
+                            reply(SignResponse.Failure(Failure(FailureStatus.Timeout, null)))
+                            event("timeout", why)
+                        }
                     }
                 }
             }
         }
-        when (val d = sshPolicy(facts)) {
-            is Decision.Allow -> sign(key, req, null, reply, retry = { ask("the key needs your fingerprint or PIN") }) { o, w -> event(o, w) }
+        when (val d = sshPolicy(first)) {
+            is Decision.Allow -> sign(key, req, null, reply, retry = { ask(NEEDS_AUTH) }) { o, w -> event(o, w) }
             is Decision.Ask -> ask(d.why)
             is Decision.Refuse -> refuse(key.label, d.why)
         }
@@ -323,6 +373,7 @@ class SshResponder(
         key: SshKey,
         req: SignRequest,
         via: Via,
+        wanted: () -> Boolean,
         reply: (SignResponse) -> Unit,
         refuse: (String, String) -> Unit,
     ) {
@@ -349,42 +400,53 @@ class SshResponder(
             return refuse(key.label, e.message ?: "invalid request")
         }
         val slot = laptop.idHex + ":" + key.idHex
-        val sinceApproval = synchronized(this) { gitApproved[slot] }?.let { (now() - it).coerceAtLeast(0) }
-        val facts = GitFacts(
-            via = via,
-            protection = key.protection,
-            sinceUnlock = sinceUnlock()?.toULong(),
-            unlockWindow = unlockWindow().toULong(),
-            sinceApproval = sinceApproval?.toULong(),
-            signsLast10Min = signsLast10Min().toUInt(),
-            paused = paused(),
-            signatureType = signatureType,
-        )
+        val facts = {
+            val sinceApproval = synchronized(this) { gitApproved[slot] }?.let { (now() - it).coerceAtLeast(0) }
+            GitFacts(
+                via = via,
+                protection = key.protection,
+                sinceUnlock = sinceUnlock()?.toULong(),
+                unlockWindow = unlockWindow().toULong(),
+                sinceApproval = sinceApproval?.toULong(),
+                signsLast10Min = signsLast10Min().toUInt(),
+                paused = paused(),
+                signatureType = signatureType,
+            )
+        }
         val event = { outcome: String, why: String? ->
             record(SshEvent(now(), laptop.name, key.label, null, emptyList(), outcome, why, namespace ?: if (key.purpose == Purpose.Pkcs11) "pkcs11" else "openpgp"))
         }
-        val ask = { why: String ->
+        fun ask(why: String) {
             val typeName = signatureType?.let { openpgpSignatureTypeName(it) }
             val view = GitView(laptop.name, key, namespace, hashAlg, req.reported, why, typeName, signatureType?.let { it > 1u } ?: false)
-            approver.askGit(view, signer.prepare(key, req.flags)) { ok, approval ->
-                when {
-                    ok == true && approval != null -> {
-                        synchronized(this) { gitApproved[slot] = now() }
-                        sign(key, req, approval.authenticated, reply, retry = null, data = data, raw = openpgp) { o, w -> event(o, w ?: why) }
-                    }
-                    ok == false -> {
-                        reply(SignResponse.Failure(Failure(FailureStatus.Denied, "declined on the phone")))
-                        event("denied", why)
-                    }
-                    else -> {
-                        reply(SignResponse.Failure(Failure(FailureStatus.Timeout, null)))
-                        event("timeout", why)
+            val again = { w: Waiting ->
+                if (wanted() && gitPolicy(facts()) is Decision.Allow && withdraw(w)) {
+                    sign(key, req, null, reply, retry = { ask(NEEDS_AUTH) }, data = data, raw = openpgp) { o, e -> event(o, e) }
+                }
+            }
+            wait(again) { answered ->
+                approver.askGit(view, signer.prepare(key, req.flags)) { ok, approval ->
+                    answered()
+                    when {
+                        ok == true && approval != null -> {
+                            synchronized(this) { gitApproved[slot] = now() }
+                            sign(key, req, approval.authenticated, reply, retry = null, data = data, raw = openpgp) { o, w -> event(o, w ?: why) }
+                            approved()
+                        }
+                        ok == false -> {
+                            reply(SignResponse.Failure(Failure(FailureStatus.Denied, "declined on the phone")))
+                            event("denied", why)
+                        }
+                        else -> {
+                            reply(SignResponse.Failure(Failure(FailureStatus.Timeout, null)))
+                            event("timeout", why)
+                        }
                     }
                 }
             }
         }
-        when (val d = gitPolicy(facts)) {
-            is Decision.Allow -> sign(key, req, null, reply, retry = { ask("the key needs your fingerprint or PIN") }, data = data, raw = openpgp) { o, w -> event(o, w) }
+        when (val d = gitPolicy(facts())) {
+            is Decision.Allow -> sign(key, req, null, reply, retry = { ask(NEEDS_AUTH) }, data = data, raw = openpgp) { o, w -> event(o, w) }
             is Decision.Ask -> ask(d.why)
             is Decision.Refuse -> refuse(key.label, d.why)
         }
@@ -427,5 +489,9 @@ class SshResponder(
                 event("error", r.why)
             }
         }
+    }
+
+    private companion object {
+        const val NEEDS_AUTH = "the key needs your fingerprint or PIN"
     }
 }

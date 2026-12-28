@@ -22,6 +22,7 @@ import dev.nutus.core.proto.Purpose
 import dev.nutus.core.totp.Approver
 import dev.nutus.core.ssh.SshApproval
 import dev.nutus.core.ssh.GitView
+import dev.nutus.core.ssh.Prompt
 import dev.nutus.core.ssh.SshApprover
 import dev.nutus.core.ssh.SshView
 import dev.nutus.core.totp.TotpAccount
@@ -48,14 +49,29 @@ class PendingApproval(
     val crypto: Any?,
     /** A statement the user must tick before approving (fingerprint over ntfy). */
     val confirm: String? = null,
+    /** The question is over, answered or not: takes the notification away. */
+    private val over: () -> Unit,
     private val done: (ok: Boolean?, trust: Boolean, authenticated: Any?) -> Unit,
-) {
+) : Prompt {
     private val answered = AtomicBoolean(false)
+
+    /** Closes the screen that shows this question (any thread). */
+    @Volatile
+    var close: (() -> Unit)? = null
+
+    val isOver: Boolean get() = answered.get()
 
     /** Answers once; later answers are ignored. */
     fun answer(ok: Boolean?, trust: Boolean = false, authenticated: Any? = null): Boolean {
-        if (!answered.compareAndSet(false, true)) return false
+        if (!withdraw()) return false
         done(ok, trust, authenticated)
+        return true
+    }
+
+    override fun withdraw(): Boolean {
+        if (!answered.compareAndSet(false, true)) return false
+        over()
+        close?.invoke()
         return true
     }
 }
@@ -89,7 +105,7 @@ class Approvals(private val context: Context) : Approver, SshApprover, FidoAppro
         ) { ok, _, _ -> done(ok) }
     }
 
-    override fun ask(view: SshView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) {
+    override fun ask(view: SshView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit): Prompt {
         val c = context
         val dest = view.destination
         val verified = buildList {
@@ -104,7 +120,7 @@ class Approvals(private val context: Context) : Approver, SshApprover, FidoAppro
             view.newHost -> c.getString(R.string.warn_new_host)
             else -> null
         }
-        post(
+        return post(
             title = c.getString(R.string.approve_ssh_title, view.key.label),
             text = c.getString(R.string.approve_ssh_text, view.laptop, view.user, dest?.fingerprint ?: c.getString(R.string.host_unknown)),
             laptop = view.laptop,
@@ -123,11 +139,11 @@ class Approvals(private val context: Context) : Approver, SshApprover, FidoAppro
         ) { ok, trust, authenticated -> done(ok, if (ok == true) SshApproval(trust, authenticated) else null) }
     }
 
-    override fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) {
+    override fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit): Prompt {
         val c = context
         val namespace = view.namespace
         val pkcs11 = view.key.purpose == Purpose.Pkcs11
-        post(
+        return post(
             title = when {
                 pkcs11 -> c.getString(R.string.approve_pkcs11_title, view.key.label)
                 namespace == null -> c.getString(R.string.approve_pgp_title, view.key.label)
@@ -249,14 +265,13 @@ class Approvals(private val context: Context) : Approver, SshApprover, FidoAppro
         crypto: Any?,
         confirm: String? = null,
         done: (Boolean?, Boolean, Any?) -> Unit,
-    ) {
+    ): PendingApproval {
         val id = ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val notificationId = id.hashCode()
-        val p = PendingApproval(id, title, laptop, verified, reported, why, warning, canTrust, crypto, confirm) { ok, trust, auth ->
+        val p = PendingApproval(id, title, laptop, verified, reported, why, warning, canTrust, crypto, confirm, over = {
             pending.remove(id)
             nm.cancel(notificationId)
-            done(ok, trust, auth)
-        }
+        }, done)
         pending[id] = p
         val open = PendingIntent.getActivity(
             context, notificationId,
@@ -277,6 +292,7 @@ class Approvals(private val context: Context) : Approver, SshApprover, FidoAppro
             .build()
         nm.notify(notificationId, n)
         main.postDelayed({ p.answer(null) }, TIMEOUT_MS)
+        return p
     }
 
     companion object {
@@ -301,8 +317,13 @@ object UnlockTracker {
     @Volatile
     private var last: Long? = null
 
+    /** Called after each unlock: waiting requests may now pass. */
+    @Volatile
+    var onUnlock: (() -> Unit)? = null
+
     fun mark() {
         last = SystemClock.elapsedRealtime()
+        onUnlock?.invoke()
     }
 
     /**

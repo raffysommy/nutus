@@ -106,6 +106,16 @@ flowchart TD
     auto --> sign
 ```
 
+### Requests that wait together
+
+A burst (Ansible, `git fetch` in many repositories) can put several
+requests on the screen at once. After an unlock or an approval the phone
+decides the waiting ones again, with the same policy as for a new request:
+those that would now pass are signed, logged as automatic, and their
+prompts go away. So one fingerprint answers a burst of logins to known
+hosts, while a different new host, a forwarded agent, a `per-use` key and
+"Always ask me" still ask each time.
+
 ### Known hosts are per laptop
 
 A host approved for a key counts for the laptop it was approved from (by
