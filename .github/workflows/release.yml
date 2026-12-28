@@ -19,7 +19,7 @@ env:
   NDK_VERSION: "30.0.16248370"
 
 jobs:
-  # Same script and toolchains as the CI job `reproducible`: anyone can
+  # Same script and toolchains as the workflow `reproducible`: anyone can
   # rebuild these files bit for bit (docs/reproducible-builds.md).
   build:
     runs-on: ubuntu-24.04

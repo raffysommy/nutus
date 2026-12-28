@@ -53,9 +53,12 @@ APK only when its build matches (`packaging/fdroid/dev.nutus.app.yml`).
 
 ## In CI
 
-The `reproducible` job checks out the commit twice in different
+The `reproducible` workflow checks out the commit twice in different
 directories, builds both with no shared cache and fails if `SHA256SUMS`
-differ.
+differ. It takes about 20 minutes, so it runs only for pull requests that
+change dependencies, toolchains, Gradle files, packaging or the build
+scripts, once a week on `main`, and by hand. Every release pull request
+changes the version in `Cargo.toml`, so it is checked before its tag.
 
 Checked on 2026-12-14 (Linux x86_64, two clones in different directories):
 identical APK and binary.
