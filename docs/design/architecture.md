@@ -219,4 +219,5 @@ so a user can switch without losing keys:
   --verify`, Firefox and cosign through the PKCS#11 module, Chrome on
   webauthn.io, `ssh-keygen -t ecdsa-sk`.
 - **Reproducible builds.** CI builds the laptop binary and the unsigned APK
-  twice and compares hashes ([reproducible builds](../reproducible-builds.md)).
+  twice and compares hashes, when the build setup changes and every week
+  ([reproducible builds](../reproducible-builds.md)).
