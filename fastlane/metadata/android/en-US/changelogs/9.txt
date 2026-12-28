@@ -1,0 +1,1 @@
+When several requests wait for you at once, one approval or unlock now also answers the others that no longer need to ask. New hosts, forwarded agents and keys that ask every time still ask.
