@@ -56,6 +56,12 @@ class ApprovalActivity : ComponentActivity() {
             return
         }
         request = p
+        // Answered some other way (an approval that covers it, the timeout): nothing left to ask.
+        p.close = { runOnUiThread { finish() } }
+        if (p.isOver) {
+            finish()
+            return
+        }
         setContent {
             dev.nutus.app.ui.NutusTheme {
                 Surface(Modifier.fillMaxSize()) {

@@ -80,17 +80,28 @@ class SshResponderJvmTest {
 
     private fun known(k: KeyPair, trusted: Boolean = false) = KnownHost(sshFingerprint(hostBlob(k)), hostBlob(k), 1, trusted)
 
+    /** A prompt left on the screen until the test answers it. */
+    private class Held(val done: (Boolean?) -> Unit) : Prompt {
+        var open = true
+        override fun withdraw() = open.also { open = false }
+        fun answer(ok: Boolean?) { if (withdraw()) done(ok) }
+    }
+
     private inner class Rig(
-        val key: SshKey,
-        val sinceUnlock: Long? = 60,
+        var key: SshKey,
+        var sinceUnlock: Long? = 60,
         val answer: Boolean? = true,
         val trustAlways: Boolean = false,
         val needsAuth: Boolean = false,
     ) {
+        var hold = false
+        var paused = false
+        val held = mutableListOf<Held>()
         val asked = mutableListOf<SshView>()
         val gitAsked = mutableListOf<GitView>()
         var clock = 1_800_000_000L
         val remembered = mutableListOf<Pair<String, Boolean>>()
+        var onRemember: () -> Unit = {}
         val events = mutableListOf<SshEvent>()
         var replies = mutableListOf<SignResponse>()
         val responder = SshResponder(
@@ -106,23 +117,31 @@ class SshResponderJvmTest {
             now = { clock },
             sinceUnlock = { sinceUnlock },
             unlockWindow = { 3600 },
-            paused = { false },
+            paused = { paused },
             approver = object : SshApprover {
-                fun answer(crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) = when (answer) {
-                    true -> done(true, SshApproval(trustAlways, crypto))
-                    false -> done(false, null)
-                    null -> done(null, null)
+                fun answer(crypto: Any?, done: (Boolean?, SshApproval?) -> Unit): Prompt {
+                    if (hold) {
+                        val p = Held { ok -> done(ok, if (ok == true) SshApproval(trustAlways, crypto) else null) }
+                        held += p
+                        return p
+                    }
+                    when (answer) {
+                        true -> done(true, SshApproval(trustAlways, crypto))
+                        false -> done(false, null)
+                        null -> done(null, null)
+                    }
+                    return Prompt { false }
                 }
-                override fun ask(view: SshView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) {
+                override fun ask(view: SshView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit): Prompt {
                     asked += view
-                    answer(crypto, done)
+                    return answer(crypto, done)
                 }
-                override fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit) {
+                override fun askGit(view: GitView, crypto: Any?, done: (Boolean?, SshApproval?) -> Unit): Prompt {
                     gitAsked += view
-                    answer(crypto, done)
+                    return answer(crypto, done)
                 }
             },
-            remember = { _, _, host: SshHost, trust -> remembered += host.fingerprint to trust },
+            remember = { _, _, host: SshHost, trust -> remembered += host.fingerprint to trust; onRemember() },
             record = { events += it },
         )
 
@@ -527,5 +546,106 @@ class SshResponderJvmTest {
         assertEquals(List(200) { "automatic" } + List(10) { "approved" }, outcomes.get(10, TimeUnit.SECONDS))
         assertEquals(10, rig.asked.size)
         work.shutdown()
+    }
+
+    /** Sends a login without waiting for its answer; returns where the answer goes. */
+    private fun Rig.login(host: KeyPair, via: Via = Via.BLE, forwarded: Boolean = false, wanted: () -> Boolean = { true }): List<SignResponse> {
+        val out = mutableListOf<SignResponse>()
+        val binds = if (forwarded) listOf(bind(hostA, sidA, true), bind(host, sidB, false)) else listOf(bind(host, sidB, false))
+        val req = SignRequest(key.id, Purpose.SshAuth, SignPayload(PayloadKind.Ssh, userauth(sidB), null, null), 0u, binds, emptyList())
+        responder.request(laptop, req, via, wanted) { out += it }
+        return out
+    }
+
+    private fun held(k: SshKey, setup: Rig.() -> Unit = {}) = Rig(k, sinceUnlock = null).apply { hold = true; setup() }
+
+    @Test
+    fun anUnlockAnswersTheWaitingLogins() {
+        val rig = held(key(known = listOf(known(hostB))))
+        val logins = List(8) { rig.login(hostB) }
+        assertEquals(8, rig.held.size)
+        // Nothing changed: they keep waiting.
+        rig.responder.recheck()
+        assertTrue(logins.all { it.isEmpty() } && rig.held.all { it.open })
+        rig.sinceUnlock = 0
+        rig.responder.recheck()
+        logins.forEach { verifies(it.single(), userauth(sidB)) }
+        assertTrue(rig.held.none { it.open })
+        assertEquals(List(8) { "automatic" }, rig.events.map { it.outcome })
+        // Each is answered once, whatever comes later.
+        rig.responder.recheck()
+        rig.held.forEach { it.answer(true) }
+        assertTrue(logins.all { it.size == 1 })
+    }
+
+    @Test
+    fun oneApprovalOverNtfyAnswersTheOthersForThatHostOnly() {
+        val rig = held(key(known = listOf(known(hostA), known(hostB))))
+        val b = List(3) { rig.login(hostB, via = Via.NTFY) }
+        val a = rig.login(hostA, via = Via.NTFY)
+        rig.held[0].answer(true)
+        rig.responder.recheck()
+        b.forEach { verifies(it.single(), userauth(sidB)) }
+        assertTrue(a.isEmpty() && rig.held[3].open)
+    }
+
+    @Test
+    fun recheckLeavesWhatStillAsks() {
+        // An unlock does not answer for a new host or a forwarded agent.
+        val rig = held(key(known = listOf(known(hostB))))
+        val waits = listOf(rig.login(hostA), rig.login(hostB, forwarded = true))
+        rig.sinceUnlock = 0
+        rig.responder.recheck()
+        assertTrue(waits.all { it.isEmpty() } && rig.held.all { it.open })
+        // Nor for a key that asks every time, nor while paused.
+        for (r in listOf(held(key(Protection.PerUse, listOf(known(hostB)))), held(key(known = listOf(known(hostB)))) { paused = true })) {
+            val l = r.login(hostB)
+            r.sinceUnlock = 0
+            r.responder.recheck()
+            assertTrue(l.isEmpty() && r.held.single().open)
+        }
+    }
+
+    @Test
+    fun approvingANewHostAnswersTheOthersForIt() {
+        val rig = held(key())
+        val logins = List(3) { rig.login(hostB) }
+        // The fingerprint that approves also counts as an unlock.
+        rig.onRemember = { rig.key = key(known = listOf(known(hostB))); rig.sinceUnlock = 0 }
+        rig.held[0].answer(true)
+        rig.responder.recheck()
+        logins.forEach { verifies(it.single(), userauth(sidB)) }
+        assertEquals(listOf("approved", "automatic", "automatic"), rig.events.map { it.outcome })
+    }
+
+    @Test
+    fun recheckSignsNothingForALaptopThatLeft() {
+        val rig = held(key(known = listOf(known(hostB))))
+        var open = true
+        val login = rig.login(hostB, wanted = { open })
+        open = false
+        rig.sinceUnlock = 0
+        rig.responder.recheck()
+        assertTrue(login.isEmpty() && rig.events.isEmpty())
+    }
+
+    @Test
+    fun recheckKeepsTheRateLimit() {
+        val rig = held(key(known = listOf(known(hostB))))
+        val logins = List(203) { rig.login(hostB) }
+        rig.sinceUnlock = 0
+        rig.responder.recheck()
+        assertEquals(200, logins.count { it.isNotEmpty() })
+        assertEquals(3, rig.held.count { it.open })
+    }
+
+    @Test
+    fun oneGitApprovalAnswersTheWaitingOnes() {
+        val rig = held(gitKey())
+        val req = SignRequest(rig.key.id, Purpose.GitSsh, SignPayload(PayloadKind.Sshsig, sshsig(), null, null), 0u, emptyList(), emptyList())
+        val out = List(4) { mutableListOf<SignResponse>().also { l -> rig.responder.request(laptop, req, Via.BLE) { r -> l += r } } }
+        rig.held[1].answer(true)
+        rig.responder.recheck()
+        out.forEach { verifies(it.single(), sshsig()) }
     }
 }
