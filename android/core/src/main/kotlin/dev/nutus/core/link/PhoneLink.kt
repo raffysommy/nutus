@@ -100,6 +100,10 @@ class PhoneLink(
     @get:Synchronized
     val current: PairedLaptop? get() = laptop
 
+    /** False once the link is gone: nobody waits for an answer. */
+    @get:Synchronized
+    val open: Boolean get() = !closed
+
     /** The link is gone: late replies are dropped. */
     @Synchronized
     fun close() {

@@ -4,6 +4,7 @@ package dev.nutus.core.ssh
 import dev.nutus.core.Peer
 import dev.nutus.core.SshHost
 import dev.nutus.core.link.PairedLaptop
+import dev.nutus.core.link.PhoneWork
 import dev.nutus.core.proto.Alg
 import dev.nutus.core.proto.ContextField
 import dev.nutus.core.proto.FailureStatus
@@ -27,6 +28,10 @@ import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -500,5 +505,27 @@ class SshResponderJvmTest {
         // its fingerprint marked for explicit confirmation.
         assertTrue(rig.asked.first().newHost && rig.asked.first().away)
         assertTrue(!Rig(key()).also { it.sign(userauth(sidB), listOf(bind(hostB, sidB, false))) }.asked.single().away)
+    }
+
+    @Test
+    fun aParallelBurstStopsAtTheRateLimit() {
+        val rig = Rig(key(known = listOf(known(hostB))))
+        val work = PhoneWork(onWake = { _, _ -> })
+        val done = CountDownLatch(210)
+        val req = SignRequest(rig.key.id, Purpose.SshAuth, SignPayload(PayloadKind.Ssh, userauth(sidB), null, null), 0u, listOf(bind(hostB, sidB, false)), emptyList())
+        List(7) {
+            thread {
+                repeat(30) {
+                    work.sign(wanted = { true }, failed = { throw it }) { rig.responder.request(laptop, req, Via.BLE) { done.countDown() } }
+                }
+            }
+        }.forEach { it.join() }
+        assertTrue(done.await(30, TimeUnit.SECONDS))
+        // Read on the signing thread, after the last event was recorded.
+        val outcomes = CompletableFuture<List<String>>()
+        work.sign({ true }, {}) { outcomes.complete(rig.events.map { it.outcome }) }
+        assertEquals(List(200) { "automatic" } + List(10) { "approved" }, outcomes.get(10, TimeUnit.SECONDS))
+        assertEquals(10, rig.asked.size)
+        work.shutdown()
     }
 }
