@@ -52,9 +52,10 @@ class NtfyLinkJvmTest {
         post = { l, topic, frame -> posted += Triple(l.ntfy, topic, frame) },
         fetch = { l, topic, since -> fetched += Triple(l.ntfy, topic, since); reqTopic.toList() },
         now = { clock },
-        sleep = { slept += it },
+        sleep = { slept += it; onSleep(it) },
     )
     private val slept = mutableListOf<Long>()
+    private var onSleep: (Long) -> Unit = {}
 
     private fun key(purpose: Purpose) = KeyInfo(
         ByteArray(16), Alg.EcdsaP256, purpose, Protection.PerUse, Storage.StrongBox, KeyOrigin.Generated,
@@ -168,5 +169,24 @@ class NtfyLinkJvmTest {
         assertEquals(List(4) { NtfyOutcome.STALE_OR_REPLAYED }, link.onWake(laptop.idHex))
         assertEquals(listOf(0L, 1000L, 2000L, 3000L), slept)
         assertEquals(4, fetched.size)
+    }
+
+    @Test
+    fun mergedWakesReadUntilEveryRequestIsFound() {
+        // Two wakes merged into one, the second request readable only later.
+        val late = request(Message.Ping, id = 41)
+        reqTopic += request(Message.Ping, id = 40)
+        onSleep = { if (it == 2000L) reqTopic += late }
+        link.onWake(laptop.idHex, wakes = 2)
+        assertEquals(2, posted.size)
+        assertEquals(listOf(0L, 1000L, 2000L), slept)
+    }
+
+    @Test
+    fun anUnreadableFrameDoesNotEndTheReads() {
+        reqTopic += byteArrayOf(1, 2, 3)
+        onSleep = { if (it == 1000L) reqTopic += request(Message.Ping, id = 42) }
+        link.onWake(laptop.idHex)
+        assertEquals(1, posted.size)
     }
 }

@@ -75,21 +75,26 @@ class NtfyLink(
      * A wake for push instance `instance` (a pairing id); its content does
      * not matter. Reads the pairing's `req` topic over the freshness window
      * and handles each frame; ones already answered are dropped as replays.
+     * `wakes` is how many wakes this one stands for: each announced a
+     * request, so it reads again until it has seen as many new ones.
      */
-    fun onWake(instance: String): List<NtfyOutcome> {
+    fun onWake(instance: String, wakes: Int = 1): List<NtfyOutcome> {
         val laptop = laptops().firstOrNull { it.idHex == instance } ?: return listOf(NtfyOutcome.UNKNOWN_LAPTOP)
         val topic = ntfyReqTopic(laptop.pairingKey)
         val outcomes = mutableListOf<NtfyOutcome>()
         // ntfy.sh may take about a second to make a published message
         // readable, and a Firebase wake can be quicker: read again a few
-        // times while nothing new turns up.
+        // times while fewer new requests than wakes have turned up. (Some
+        // may have been answered on an earlier wake: then the reads run out.)
+        var new = 0
         for (wait in RETRY_MS) {
             sleep(wait)
             // A little more than the window, for clock skew against the server.
             val since = now() - ntfyFreshSecs().toLong() - 10
             val round = fetch(laptop, topic, since).map { onFrame(instance, it) }
             outcomes += round
-            if (round.any { it != NtfyOutcome.STALE_OR_REPLAYED }) break
+            new += round.count { it == NtfyOutcome.ANSWERED || it == NtfyOutcome.IGNORED }
+            if (new >= wakes) break
         }
         return outcomes
     }

@@ -34,7 +34,9 @@ not secret; they only keep pairings apart.
   request it has not answered yet. A server may make a message readable
   only a moment after accepting it (ntfy.sh: about a second), and a wake
   can arrive sooner, so while a read finds nothing new the phone reads
-  again, after 1, 2 and 3 more seconds. The replay cache (below) makes reading
+  again, after 1, 2 and 3 more seconds. Wakes that arrive during a read may
+  be served by one later read, which then reads again while it has found
+  fewer new requests than those wakes. The replay cache (below) makes reading
   the same request twice harmless.
 - **Responses (phone → laptop)** go to the `resp` topic.
 

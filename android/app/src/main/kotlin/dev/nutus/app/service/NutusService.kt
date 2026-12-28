@@ -48,7 +48,9 @@ import dev.nutus.app.keys.KeyRequests
 import dev.nutus.app.push.Push
 import dev.nutus.app.push.PushFlavor
 import dev.nutus.core.link.NtfyLink
+import dev.nutus.core.link.PairedLaptop
 import dev.nutus.core.link.PhoneLink
+import dev.nutus.core.link.PhoneWork
 import dev.nutus.core.link.RequestHandler
 import dev.nutus.core.parsePairingQrText
 import dev.nutus.core.proto.Alg
@@ -61,6 +63,7 @@ import dev.nutus.core.proto.PairingQr
 import dev.nutus.core.proto.Keys
 import dev.nutus.core.proto.Protection
 import dev.nutus.core.proto.Purpose
+import dev.nutus.core.proto.SignResponse
 import dev.nutus.core.proto.Via
 import dev.nutus.core.fido.FidoResponder
 import dev.nutus.core.ssh.SshResponder
@@ -78,7 +81,12 @@ import java.util.concurrent.TimeUnit
  * service of type `connectedDevice`.
  */
 class NutusService : Service() {
-    private lateinit var worker: ExecutorService
+    private val work = PhoneWork(
+        onWake = { instance, wakes -> Log.i(TAG, "wake x$wakes: ${ntfy.onWake(instance, wakes)}") },
+        onError = { Log.w(TAG, "background work failed", it) },
+    )
+    /** The Bluetooth thread: nothing that blocks (see [PhoneWork]). */
+    private val worker: ExecutorService get() = work.link
     private lateinit var keys: PhoneKeys
     private lateinit var gatt: GattServer
     private lateinit var adv: Advertiser
@@ -116,7 +124,6 @@ class NutusService : Service() {
     override fun onCreate() {
         super.onCreate()
         startInForeground()
-        worker = Executors.newSingleThreadExecutor { Thread(it, "nutus-link") }
         PushFlavor.start(this)
         try {
             val vault = Vault(this)
@@ -203,8 +210,7 @@ class NutusService : Service() {
             laptops = { keys.laptops },
             requests = requests,
             post = { laptop, topic, frame ->
-                // Replies may come from the main thread (approvals): publish off it.
-                worker.execute {
+                work.post {
                     runCatching { Push.publish(laptop, topic, frame) }
                         .onFailure { Log.w(TAG, "ntfy publish failed: $it") }
                 }
@@ -257,7 +263,7 @@ class NutusService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!::worker.isInitialized || worker.isShutdown) return START_NOT_STICKY
+        if (worker.isShutdown) return START_NOT_STICKY
         Log.i(TAG, "start command ${intent?.action}")
         when (intent?.action) {
             ACTION_ROTATE -> worker.execute { rotate() }
@@ -276,7 +282,7 @@ class NutusService : Service() {
         bluetoothReceiver?.let { runCatching { unregisterReceiver(it) } }
         if (::adv.isInitialized) adv.stop()
         if (::gatt.isInitialized) gatt.close()
-        if (::worker.isInitialized) worker.shutdown()
+        work.shutdown()
         super.onDestroy()
     }
 
@@ -377,10 +383,7 @@ class NutusService : Service() {
     // --- Away from Bluetooth (ntfy) -----------------------------------------
 
     /** A push message from the distributor: a wake, requests wait on `req`. */
-    fun onWake(instance: String) = worker.execute {
-        val outcomes = ntfy.onWake(instance)
-        Log.i(TAG, "wake: $outcomes")
-    }
+    fun onWake(instance: String) = work.wake(instance)
 
     /** Endpoints or the distributor changed: refresh what the screen shows. */
     fun pushChanged() {
@@ -399,13 +402,19 @@ class NutusService : Service() {
 
     // --- Requests from laptops ----------------------------------------------
 
-    private val requests = RequestHandler { laptop, msg, via, reply ->
+    private val requests = RequestHandler { laptop, msg, via, reply -> handle(laptop, msg, via, { true }, reply) }
+
+    /** `wanted`: whether the laptop still waits when a queued signature's turn comes. */
+    private fun handle(laptop: PairedLaptop, msg: Message, via: Via, wanted: () -> Boolean, reply: (Message) -> Unit) {
         when (msg) {
             is Message.ListKeys -> reply(
                 Message.Keys(Keys(responder.keys(msg.v1.purpose).keys + ssh.keys(msg.v1.purpose) + fido.keys(msg.v1.purpose).keys)),
             )
             is Message.TotpRequest -> responder.request(laptop, msg.v1, via) { reply(Message.TotpResponse(it)) }
-            is Message.SignRequest -> ssh.request(laptop, msg.v1, via) { reply(Message.SignResponse(it)) }
+            is Message.SignRequest -> work.sign(
+                wanted = wanted,
+                failed = { reply(Message.SignResponse(SignResponse.Failure(Failure(FailureStatus.Error, "internal error")))) },
+            ) { ssh.request(laptop, msg.v1, via) { reply(Message.SignResponse(it)) } }
             // Proximity only: NtfyLink refuses it, and the responder checks again.
             is Message.CtapRequest -> fido.request(laptop, msg.v1, via) { reply(Message.CtapResponse(it)) }
             // Proximity only: NtfyLink refuses these before they get here.
@@ -483,7 +492,8 @@ class NutusService : Service() {
     }
 
     private fun handlerFor(c: GattServer.Connection): GattServer.Handler {
-        val link = PhoneLink(
+        lateinit var link: PhoneLink
+        link = PhoneLink(
             identity = keys.identity,
             phoneName = phoneName,
             advKey = keys.advKey,
@@ -492,7 +502,7 @@ class NutusService : Service() {
             events = { onEvent(c, it) },
             requests = RequestHandler { laptop, msg, via, reply ->
                 c.busy()
-                requests.onRequest(laptop, msg, via, reply)
+                handle(laptop, msg, via, { link.open }, reply)
             },
             now = ::networkTime,
             pushEndpoint = { Push.endpoint(this, it) },

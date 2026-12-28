@@ -130,6 +130,14 @@ message, and the phone checks, decides and answers. The other flows are in
 - **Foreground service** of type `connectedDevice`: GATT server and
   advertiser, push receiver, the request dispatcher. It restarts on boot
   and runs with the screen off.
+- **Threads on the phone.** One thread runs the Bluetooth side (frames,
+  sessions, pings, advertising) and nothing on it may block, because the
+  laptop drops a link that does not answer within seconds. Signature
+  requests have a thread of their own and are decided and signed one at a
+  time, so the rate limit counts every earlier signature; one whose link is
+  gone when its turn comes is dropped. Reading the ntfy `req` topics and
+  publishing answers run on further threads, and wakes that pile up are
+  merged into one read (`PhoneWork` in `android/core`).
 - **Rules in Rust.** Request parsing, the approval policy and the checks for
   each purpose (SSH bindings, SSHSIG namespaces, OpenPGP digests, CTAP2,
   PKCS#11) come from `nutus-core`, so the laptop and the phone agree by
